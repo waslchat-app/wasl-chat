@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>سكينة شات — دردشة مشفّرة</title>
+<link rel="stylesheet" href="/styles.css" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔐</text></svg>" />
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 19 6v5.5c0 4-3 7-7 9-4-2-7-5-7-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 8 6 12l4 4"/><path d="M6 12h9"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 20c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 5.4a3.2 3.2 0 0 1 0 5.2"/><path d="M17.5 15.2c2 .6 3.3 2.3 3.3 4.8"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5 12 19.5a4.5 4.5 0 0 1-6.4-6.4l8-8a3 3 0 0 1 4.3 4.3l-8 8a1.5 1.5 0 0 1-2.1-2.1l7.4-7.4"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M9 4 7.5 20M16.5 4 15 20M4.5 9h15M3.5 15h15"/></symbol>
+  <symbol id="i-userplus" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.2"/><path d="M4 20c0-3 2.7-5 6-5s6 2 6 5"/><path d="M18.5 8.5v5M16 11h5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3s5 4 5 8a5 5 0 0 1-10 0c0-1.5.7-2.8 1.5-3.8C9 9.5 10 10 10.5 11c.6-2 .8-5 1.5-8z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-4 16-5-6z"/><path d="m11 14 9-10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+</svg>
+
+<!-- ============ شاشة الدخول ============ -->
+<section id="auth" class="auth">
+  <div class="auth-card">
+    <div class="brand">
+      <div class="brand-mark"><svg class="ico big"><use href="#i-lock"/></svg></div>
+      <div>
+        <h1>سكينة شات</h1>
+        <p class="muted">دردشة مشفّرة من الطرف للطرف</p>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-mode="login" role="tab">دخول</button>
+      <button class="tab" data-mode="register" role="tab">حساب جديد</button>
+    </div>
+
+    <form id="auth-form" autocomplete="on">
+      <label class="field">
+        <span>اسم المستخدم</span>
+        <input id="username" name="username" type="text" dir="ltr" placeholder="saad" autocomplete="username" required />
+      </label>
+      <label class="field" id="display-field" hidden>
+        <span>الاسم الظاهر</span>
+        <input id="displayName" name="displayName" type="text" placeholder="سعد" autocomplete="name" />
+      </label>
+      <label class="field">
+        <span>كلمة المرور</span>
+        <input id="password" name="password" type="password" dir="ltr" placeholder="••••••••" autocomplete="current-password" required />
+      </label>
+      <button class="btn primary full" id="auth-submit" type="submit">دخول</button>
+      <p class="hint" id="auth-hint">
+        أول مرة؟ اضغط «حساب جديد». المفاتيح بتتولد على جهازك ومش بتطلع منه أبدًا.
+      </p>
+      <p class="error" id="auth-error" hidden></p>
+    </form>
+  </div>
+</section>
+
+<!-- ============ التطبيق ============ -->
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <header class="sidebar-head">
+      <div class="me">
+        <div class="avatar" id="my-avatar">؟</div>
+        <div class="me-text">
+          <strong id="my-name">—</strong>
+          <span class="muted small" id="my-handle" dir="ltr"></span>
+        </div>
+      </div>
+      <div class="head-actions">
+        <button class="icon-btn" id="btn-identity" title="مفتاح الأمان"><svg class="ico"><use href="#i-shield"/></svg></button>
+        <button class="icon-btn" id="btn-logout" title="خروج"><svg class="ico"><use href="#i-exit"/></svg></button>
+      </div>
+    </header>
+
+    <div class="new-actions">
+      <button class="btn ghost" id="btn-new-chat"><svg class="ico"><use href="#i-plus"/></svg> محادثة</button>
+      <button class="btn ghost" id="btn-new-group"><svg class="ico"><use href="#i-users"/></svg> مجموعة</button>
+    </div>
+
+    <div class="conv-list" id="conv-list"></div>
+  </aside>
+
+  <main class="chat" id="chat-pane">
+    <div class="empty-state" id="empty-state">
+      <div class="empty-icon"><svg class="ico xl"><use href="#i-lock"/></svg></div>
+      <h2>اختار محادثة</h2>
+      <p class="muted">الرسائل بتتشفّر على جهازك قبل ما تطلع، والسيرفر بيخزّن نص مشفّر بس.</p>
+    </div>
+
+    <div class="chat-inner" id="chat-inner" hidden>
+      <header class="chat-head">
+        <button class="icon-btn" id="btn-back" title="رجوع"><svg class="ico"><use href="#i-exit"/></svg></button>
+        <div class="chat-title">
+          <div class="avatar" id="peer-avatar">؟</div>
+          <div>
+            <strong id="peer-name">—</strong>
+            <div class="muted small" id="peer-status"></div>
+          </div>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn" id="btn-fingerprint" title="رقم الأمان"><svg class="ico"><use href="#i-hash"/></svg></button>
+          <button class="icon-btn" id="btn-add-member" title="إضافة عضو" hidden><svg class="ico"><use href="#i-userplus"/></svg></button>
+        </div>
+      </header>
+
+      <div class="messages" id="messages"></div>
+
+      <div class="typing" id="typing" hidden></div>
+
+      <footer class="composer">
+        <div class="composer-row">
+          <button class="icon-btn" id="btn-attach" title="إرفاق ملف"><svg class="ico"><use href="#i-clip"/></svg></button>
+          <input type="file" id="file-input" hidden />
+          <textarea id="message-input" rows="1" placeholder="اكتب رسالة…" autocomplete="off"></textarea>
+          <button class="btn primary" id="btn-send"><svg class="ico"><use href="#i-send"/></svg> إرسال</button>
+        </div>
+        <div class="composer-options">
+          <label class="chip-select">
+            <span><svg class="ico sm"><use href="#i-clock"/></svg> تختفي بعد</span>
+            <select id="ttl">
+              <option value="0">مفيش</option>
+              <option value="30000">30 ثانية</option>
+              <option value="300000">5 دقايق</option>
+              <option value="3600000">ساعة</option>
+              <option value="86400000">يوم</option>
+            </select>
+          </label>
+          <label class="chip-check">
+            <input type="checkbox" id="burn" />
+            <span><svg class="ico sm"><use href="#i-flame"/></svg> تتحرق بعد القراءة</span>
+          </label>
+          <span class="muted small" id="enc-badge"><svg class="ico sm"><use href="#i-lock"/></svg> مشفّر E2EE</span>
+        </div>
+      </footer>
+    </div>
+  </main>
+</div>
+
+<!-- ============ النوافذ ============ -->
+<div class="modal-backdrop" id="modal" hidden>
+  <div class="modal" id="modal-body"></div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

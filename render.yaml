@@ -1,0 +1,15 @@
+# نشر على Render (خطة Free — مش محتاجة كارت بنكي)
+# قاعدة البيانات على Neon (Free — مش محتاجة كارت برضه) وبتتحط في DATABASE_URL.
+services:
+  - type: web
+    name: wasl-chat
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: PG_POOL_MAX
+        value: "5"

@@ -1,0 +1,25 @@
+{
+  "name": "sakinah-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "دردشة مشفّرة من الطرف للطرف — E2EE chat with ciphertext-only server storage",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --experimental-sqlite server/index.js",
+    "dev": "node --experimental-sqlite --watch server/index.js",
+    "test": "node --experimental-sqlite test/e2e-node.js",
+    "test:browser": "node test/e2e-browser.mjs",
+    "test:pg": "node test/pg-smoke.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.11.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^23.0.0",
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-socket": "^0.3.4"
+  }
+}
