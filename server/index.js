@@ -406,7 +406,12 @@ route('POST', '/api/login', async (req, res) => {
   const email = normEmail(body.email);
   const rlEmail = rateLimit('loginid:' + email, 10, 10 * 60 * 1000);
   if (!rlEmail.ok) return json(res, 429, { error: 'محاولات كتير على الإيميل ده، جرب بعد شوية' });
-  const row = email ? await db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
+  let row = email ? await db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
+  // Accounts made before the email field existed can still sign in with the
+  // handle they chose, so nobody gets locked out by the rename.
+  if (!row && email && !email.includes('@')) {
+    row = await db.prepare('SELECT * FROM users WHERE lower(username) = ?').get(email);
+  }
   if (!row || hashPassword(String(body.password || ''), row.pw_salt) !== row.pw_hash) {
     return json(res, 401, { error: 'الإيميل أو كلمة المرور غلط' });
   }
@@ -453,12 +458,37 @@ route('POST', '/api/me/profile', async (req, res, url) => {
     return json(res, 400, { error: 'الاسم الظاهر لازم يكون من 2 لـ 40 حرف' });
   }
   // admin1 stays reserved for the one owner account.
-  if (displayName.toLowerCase() === OWNER_NAME && (user.role || 'user') !== 'owner') {
-    return json(res, 403, { error: 'الاسم admin1 محجوز' });
+  if (displayName.toLowerCase() === OWNER_NAME) {
+    if ((user.role || 'user') === 'owner') {
+      // already the owner, nothing to claim
+    } else if (await ownerId()) {
+      return json(res, 403, { error: 'الاسم admin1 محجوز' });
+    } else if (!(await claimOwnerSlot(user.id))) {
+      return json(res, 403, { error: 'الاسم admin1 محجوز' });
+    } else {
+      await db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(user.id);
+      await logAdmin(user.id, 'claim-owner', user.id, { email: user.email });
+    }
   }
   const color = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || '')) ? String(body.avatarColor) : null;
   await db.prepare('UPDATE users SET display_name = ?, avatar_color = ? WHERE id = ?')
     .run(displayName, color, user.id);
+  const fresh = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  json(res, 200, { user: publicUser(fresh) });
+});
+
+route('POST', '/api/me/email', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const body = await readJson(req);
+  if (hashPassword(String(body.password || ''), user.pw_salt) !== user.pw_hash) {
+    return json(res, 401, { error: 'كلمة المرور غلط' });
+  }
+  const email = normEmail(body.email);
+  if (!isEmail(email)) return json(res, 400, { error: 'اكتب إيميل صحيح' });
+  const taken = await db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(email, user.id);
+  if (taken) return json(res, 409, { error: 'الإيميل ده مسجل قبل كده' });
+  await db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, user.id);
   const fresh = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
   json(res, 200, { user: publicUser(fresh) });
 });

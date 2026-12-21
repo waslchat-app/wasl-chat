@@ -1372,6 +1372,8 @@ $('#btn-profile').addEventListener('click', () => {
         });
         S.me = { ...S.me, ...user };
         paintMe();
+        $('#btn-admin').hidden = S.me.role !== 'owner';
+        if (S.me.role === 'owner') toast('بقيت مالك DARK');
         toast('اتحفظ');
         await refreshConvs();
       } catch (e) { toast(e.message, true); }
@@ -1388,6 +1390,38 @@ $('#btn-profile').addEventListener('click', () => {
     notifRow.append(notifBtn);
 
     body.append(nameField, colorLabel, save, notifRow);
+
+    if (!S.me.email) {
+      body.append(el('h3', null, 'ضيف إيميلك'));
+      const note = el('p', 'sub');
+      note.textContent = 'الحساب ده اتعمل قبل ما الإيميل يبقى طريقة الدخول. حط إيميلك عشان تدخل بيه من أي جهاز.';
+      const emailField = el('label', 'field');
+      emailField.append(el('span', null, 'الإيميل'));
+      const emailInput = el('input');
+      emailInput.type = 'text';
+      emailInput.dir = 'ltr';
+      emailInput.placeholder = 'you@example.com';
+      emailField.append(emailInput);
+      const pwField = el('label', 'field');
+      pwField.append(el('span', null, 'كلمة المرور'));
+      const pwInput = el('input');
+      pwInput.type = 'password';
+      pwInput.dir = 'ltr';
+      pwField.append(pwInput);
+      const emailBtn = el('button', 'btn full', 'حفظ الإيميل');
+      emailBtn.addEventListener('click', async () => {
+        try {
+          const res = await api('/api/me/email', {
+            method: 'POST',
+            body: { email: emailInput.value.trim(), password: pwInput.value },
+          });
+          S.me = { ...S.me, ...res.user };
+          paintMe();
+          toast('الإيميل اتسجل');
+        } catch (e) { toast(e.message, true); }
+      });
+      body.append(note, emailField, pwField, emailBtn);
+    }
 
     body.append(el('h3', null, 'تغيير كلمة المرور'));
     const curField = el('label', 'field');

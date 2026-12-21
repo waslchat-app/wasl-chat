@@ -130,9 +130,6 @@ async function migrateSqlite(driver) {
   if (!(await cols('sessions')).includes('expires_at')) {
     await driver.exec('ALTER TABLE sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0');
   }
-  await driver.exec(
-    "UPDATE users SET email = lower(coalesce(username, 'user-' || id)) || '@legacy.local' WHERE email IS NULL",
-  );
   await driver.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)');
 }
 
@@ -145,7 +142,6 @@ async function migratePostgres(driver) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE users ALTER COLUMN username DROP NOT NULL;
     ALTER TABLE sessions ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0;
-    UPDATE users SET email = lower(coalesce(username, 'user-' || id)) || '@legacy.local' WHERE email IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);
   `);
 }
