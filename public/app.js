@@ -492,6 +492,7 @@ async function openConv(convId) {
   $('#empty-state').hidden = true;
   $('#chat-inner').hidden = false;
   $('#messages').innerHTML = '';
+  S.rendered.clear();
   $('#typing').hidden = true;
   S.lastDay = null;
   S.activeDayConv = convId;
@@ -995,10 +996,14 @@ async function onSessionInit(msg) {
   // Decrypt anything that arrived before the init (server order is by time).
   clearFailed(convId);
   const { messages } = await api('/api/messages?convId=' + encodeURIComponent(convId));
+  const showing = !!(S.active && S.active.id === convId);
   for (const m of messages) {
-    if (m.id !== msg.id && (m.kind === 'text' || m.kind === 'file') && !S.rendered.has(m.id)) {
-      await receiveMessage(m);
-    }
+    if (m.id === msg.id) continue;
+    if (m.kind !== 'text' && m.kind !== 'file' && m.kind !== 'group') continue;
+    if (S.rendered.has(m.id)) continue;
+    // Only paint into the open conversation; anything else stays decrypted in
+    // the cache until its conversation is opened.
+    await receiveMessage(m, { render: showing, silent: !showing });
   }
 }
 
