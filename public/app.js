@@ -219,6 +219,8 @@ async function boot() {
   connectEvents();
   await refreshConvs();
   await refreshUsers();
+  // Land straight in the newest conversation instead of an empty middle screen.
+  if (S.convs.length) await openConv(S.convs[0].id);
   setInterval(() => { refreshUsers().catch(() => {}); }, 45000);
   setInterval(() => { refreshConvs().catch(() => {}); }, 60000);
 }
@@ -382,6 +384,56 @@ function renderConvList() {
 async function refreshUsers() {
   const { users } = await api('/api/users');
   S.users = users;
+  renderPeople();
+}
+
+async function openPerson(u) {
+  try {
+    const { conversation } = await api('/api/conversations/direct', { method: 'POST', body: { peerId: u.id } });
+    await refreshConvs();
+    await openConv(conversation.id);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderPeople() {
+  const list = $('#people-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const q = S.filter.trim().toLowerCase();
+  const people = q ? S.users.filter((u) => u.displayName.toLowerCase().includes(q)) : S.users;
+  $('#people-count').textContent = S.users.length ? String(people.length) : '';
+  if (!S.users.length) {
+    const p = el('p', 'muted small');
+    p.style.padding = '10px 16px';
+    p.textContent = 'لسه محدش تاني سجّل. ابعت اللينك لأصحابك.';
+    list.append(p);
+    return;
+  }
+  if (!people.length) {
+    const p = el('p', 'muted small');
+    p.style.padding = '10px 16px';
+    p.textContent = 'مفيش حد بالاسم ده.';
+    list.append(p);
+    return;
+  }
+  for (const u of people) {
+    const row = el('div', 'conv');
+    const av = el('div', 'avatar' + (u.online ? ' online' : ''));
+    av.textContent = initials(u.displayName);
+    if (u.avatarColor) av.style.background = u.avatarColor;
+    const body = el('div', 'conv-body');
+    const top = el('div', 'conv-top');
+    top.append(el('strong', null, u.displayName));
+    body.append(top);
+    const prev = el('div', 'conv-preview');
+    prev.innerHTML = `${ICON('lock', 'ico sm')} ${u.online ? 'متصل الآن' : 'اضغط تبدأ محادثة'}`;
+    body.append(prev);
+    row.append(av, body);
+    row.addEventListener('click', () => openPerson(u));
+    list.append(row);
+  }
 }
 
 async function openConv(convId) {
@@ -1128,6 +1180,7 @@ function notifyIncoming(msg, payload) {
 $('#conv-filter').addEventListener('input', (e) => {
   S.filter = e.target.value;
   renderConvList();
+  renderPeople();
 });
 
 function clearSearchMarks() {
@@ -1184,30 +1237,6 @@ function openModal(build) {
 }
 function closeModal() { $('#modal').hidden = true; }
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(); });
-
-$('#btn-new-chat').addEventListener('click', async () => {
-  await refreshUsers();
-  openModal((body) => {
-    body.append(el('h3', null, 'محادثة جديدة'));
-    body.append(el('p', 'sub', 'اختار شخص. أول رسالة بتولّد مفتاح تشفير خاص بيكم لوحدكم.'));
-    if (!S.users.length) body.append(el('p', 'muted', 'مفيش مستخدمين تانيين مسجلين لسه.'));
-    for (const u of S.users) {
-      const row = el('div', 'user-row');
-      row.append(el('div', 'avatar', initials(u.displayName)));
-      const info = el('div');
-      info.append(el('div', null, u.displayName));
-      info.append(el('div', 'muted small', u.online ? 'متصل الآن' : 'مش متصل'));
-      row.append(info);
-      row.addEventListener('click', async () => {
-        const { conversation } = await api('/api/conversations/direct', { method: 'POST', body: { peerId: u.id } });
-        closeModal();
-        await refreshConvs();
-        await openConv(conversation.id);
-      });
-      body.append(row);
-    }
-  });
-});
 
 $('#btn-new-group').addEventListener('click', async () => {
   await refreshUsers();

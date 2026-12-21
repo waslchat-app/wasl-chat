@@ -671,3 +671,15 @@ input.settings-input {
   .msg { max-width: 88%; }
   .wordmark.small { font-size: 17px; }
 }
+
+.people-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 6px;
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.4px;
+  border-top: 1px solid var(--line);
+}
+.people-list { flex: 0 0 auto; max-height: 34vh; }
