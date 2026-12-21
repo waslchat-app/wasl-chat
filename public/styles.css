@@ -302,10 +302,8 @@ a { color: var(--accent); }
 .bubble .text { white-space: pre-wrap; }
 
 .msg-meta {
-  display: inline-flex; align-items: center; gap: 5px;
-  float: inline-end; margin: 3px 0 -2px 8px;
-  font-size: 11px; color: var(--muted);
-  position: relative; top: 4px;
+  display: flex; align-items: center; justify-content: flex-end; gap: 5px;
+  margin: 2px 0 0; font-size: 11px; color: var(--muted);
 }
 .msg.mine .msg-meta { color: rgba(233, 237, 239, 0.62); }
 html[data-theme="light"] .msg.mine .msg-meta { color: rgba(17, 27, 33, 0.5); }
