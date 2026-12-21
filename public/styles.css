@@ -154,6 +154,7 @@ a { color: var(--accent); }
   background: var(--header);
 }
 .app-bar-actions { display: flex; gap: 2px; }
+.head-actions { display: flex; gap: 2px; align-items: center; }
 
 .icon-btn {
   width: 38px; height: 38px; display: grid; place-items: center;
