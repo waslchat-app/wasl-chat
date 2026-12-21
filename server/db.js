@@ -27,7 +27,6 @@ const USERS_TABLE = (bigint) => `
       created_at ${bigint} NOT NULL,
       last_seen_at ${bigint} NOT NULL DEFAULT 0
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);
 `;
 
 const REST_TABLE = (bigint, blob) => `
