@@ -352,6 +352,28 @@ async function main() {
   }
   check('ملف 64KB اتشفّر واترفع واتفك عند نور بايت ببايت', fileOk);
 
+  /* ---------- 6b. رسالة صوتية ---------- */
+  const fakeVoice = crypto.randomBytes(24 * 1024);
+  const venc = await C.encryptFile(new Uint8Array(fakeVoice));
+  const vup = await fetch(`${BASE}/api/files?convId=${encodeURIComponent(conv.id)}`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + saad.token },
+    body: C.ub64(venc.ctB64),
+  }).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('voice upload failed: ' + r.status); return j; });
+  await saad.sendDirect(nourPub, conv.id, {
+    t: 'voice', fileId: vup.id, key: venc.keyB64, iv: venc.iv, mime: 'audio/webm', size: fakeVoice.length, dur: 7, at: Date.now(),
+  });
+  await nour.sync(conv.id);
+  const voiceMsg = nour.decrypted.find((g) => g.payload && g.payload.t === 'voice');
+  let voiceOk = false;
+  if (voiceMsg) {
+    const fr = await fetch(`${BASE}/api/files/${voiceMsg.payload.fileId}`, { headers: { authorization: 'Bearer ' + nour.token } });
+    const raw = new Uint8Array(await fr.arrayBuffer());
+    const plain = await C.decryptFile(voiceMsg.payload.key, voiceMsg.payload.iv, C.b64(raw));
+    voiceOk = Buffer.compare(Buffer.from(plain), fakeVoice) === 0;
+  }
+  check('رسالة صوتية اتشفّرت واترفعت واتفكت بايت ببايت', voiceOk);
+
   /* ---------- 7. group chat ---------- */
   await pair(saad, karim);
   const { conversation: group } = await saad.api('/api/groups', {

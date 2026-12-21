@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#07070b" />
+<meta name="theme-color" content="#0b141a" />
 <title>DARK — دردشة مشفّرة</title>
 <link rel="stylesheet" href="/styles.css" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230b0b12'/><text x='50' y='70' font-size='58' font-family='Arial' font-weight='bold' text-anchor='middle' fill='%237c5cff'>D</text></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230b141a'/><text x='50' y='70' font-size='58' font-family='Arial' font-weight='bold' text-anchor='middle' fill='%2300a884'>D</text></svg>" />
 </head>
 <body>
 
@@ -30,11 +30,18 @@
   <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2.5H4.5z"/><path d="M10 19.5a2 2 0 0 0 4 0"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="m11 11 9 9M17 17l2-2M14.5 14.5l2-2"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6 7l1 13h10l1-13"/></symbol>
 </svg>
 
 <!-- ============ شاشة الدخول ============ -->
 <section id="auth" class="auth">
-  <div class="auth-glow" aria-hidden="true"></div>
   <div class="auth-card">
     <div class="brand">
       <div class="brand-mark">D</div>
@@ -75,21 +82,13 @@
 
 <!-- ============ التطبيق ============ -->
 <div id="app" class="app" hidden>
-  <aside class="sidebar">
-    <div class="brand-row">
-      <span class="wordmark small">DARK</span>
-      <span class="pill"><svg class="ico sm"><use href="#i-lock"/></svg> E2EE</span>
-    </div>
 
-    <header class="sidebar-head">
-      <div class="me">
-        <div class="avatar" id="my-avatar">؟</div>
-        <div class="me-text">
-          <strong id="my-name">—</strong>
-          <span class="muted small" id="my-handle" dir="ltr"></span>
-        </div>
-      </div>
-      <div class="head-actions">
+  <!-- قائمة المحادثات / جهات الاتصال -->
+  <aside class="sidebar">
+    <header class="app-bar">
+      <span class="wordmark small">DARK</span>
+      <div class="app-bar-actions">
+        <button class="icon-btn" id="btn-theme" title="الوضع الليلي/النهاري"><svg class="ico"><use href="#i-moon"/></svg></button>
         <button class="icon-btn" id="btn-admin" title="لوحة المالك" hidden><svg class="ico"><use href="#i-sliders"/></svg></button>
         <button class="icon-btn" id="btn-identity" title="مفتاح الأمان"><svg class="ico"><use href="#i-shield"/></svg></button>
         <button class="icon-btn" id="btn-profile" title="حسابي"><svg class="ico"><use href="#i-user"/></svg></button>
@@ -97,45 +96,49 @@
       </div>
     </header>
 
-    <p class="notice app-notice" id="app-notice" hidden></p>
+    <div class="main-tabs">
+      <button class="main-tab active" data-view="chats">المحادثات</button>
+      <button class="main-tab" data-view="contacts">جهات الاتصال</button>
+    </div>
 
-    <div class="conv-search">
+    <div class="list-search">
       <svg class="ico sm"><use href="#i-search"/></svg>
-      <input id="conv-filter" type="search" placeholder="دوّر على محادثة…" />
+      <input id="conv-filter" type="search" placeholder="ابحث…" />
     </div>
 
-    <div class="new-actions">
-      <button class="btn ghost" id="btn-new-group"><svg class="ico"><use href="#i-users"/></svg> مجموعة جديدة</button>
+    <div class="view" id="view-chats">
+      <p class="notice app-notice" id="app-notice" hidden></p>
+      <div class="conv-list" id="conv-list"></div>
     </div>
 
-    <div class="conv-list" id="conv-list"></div>
-
-    <div class="people-head">
-      <span>أصحابك</span>
-      <span class="muted small" id="people-count"></span>
+    <div class="view" id="view-contacts" hidden>
+      <div class="contacts-actions">
+        <button class="btn ghost full" id="btn-new-group"><svg class="ico"><use href="#i-users"/></svg> مجموعة جديدة</button>
+      </div>
+      <div class="conv-list" id="people-list"></div>
     </div>
-    <div class="conv-list people-list" id="people-list"></div>
   </aside>
 
+  <!-- المحادثة -->
   <main class="chat" id="chat-pane">
     <div class="empty-state" id="empty-state">
       <div class="empty-icon"><svg class="ico xl"><use href="#i-lock"/></svg></div>
-      <h2>اختار محادثة</h2>
-      <p class="muted">الرسائل بتتشفّر على جهازك قبل ما تطلع، والسيرفر بيخزّن نص مشفّر بس.</p>
+      <h2>DARK</h2>
+      <p class="muted">اختار محادثة من القائمة، والرسائل بتتشفّر على جهازك قبل ما تطلع.</p>
     </div>
 
     <div class="chat-inner" id="chat-inner" hidden>
       <header class="chat-head">
-        <button class="icon-btn" id="btn-back" title="رجوع"><svg class="ico"><use href="#i-exit"/></svg></button>
+        <button class="icon-btn back" id="btn-back" title="رجوع"><svg class="ico"><use href="#i-back"/></svg></button>
         <div class="chat-title">
           <div class="avatar" id="peer-avatar">؟</div>
-          <div>
+          <div class="chat-title-text">
             <strong id="peer-name">—</strong>
             <div class="muted small" id="peer-status"></div>
           </div>
         </div>
         <div class="head-actions">
-          <button class="icon-btn" id="btn-chat-search" title="بحث في الرسائل"><svg class="ico"><use href="#i-search"/></svg></button>
+          <button class="icon-btn" id="btn-chat-search" title="بحث"><svg class="ico"><use href="#i-search"/></svg></button>
           <button class="icon-btn" id="btn-fingerprint" title="رقم الأمان"><svg class="ico"><use href="#i-hash"/></svg></button>
           <button class="icon-btn" id="btn-add-member" title="إضافة عضو" hidden><svg class="ico"><use href="#i-userplus"/></svg></button>
         </div>
@@ -143,7 +146,7 @@
 
       <div class="chat-search" id="chat-search" hidden>
         <svg class="ico sm"><use href="#i-search"/></svg>
-        <input id="chat-search-input" type="search" placeholder="دوّر في رسايل المحادثة دي…" />
+        <input id="chat-search-input" type="search" placeholder="ابحث في الرسائل…" />
         <span class="muted small" id="chat-search-count"></span>
       </div>
 
@@ -160,12 +163,25 @@
           </div>
           <button class="icon-btn" id="btn-reply-cancel" title="إلغاء">✕</button>
         </div>
+
+        <div class="rec-bar" id="rec-bar" hidden>
+          <span class="rec-dot"></span>
+          <span id="rec-time">0:00</span>
+          <span class="muted small">جاري التسجيل… سيب المايك ترسل، واضغط ✕ تلغي</span>
+          <button class="icon-btn" id="btn-rec-cancel" title="إلغاء">✕</button>
+        </div>
+
+        <div class="emoji-panel" id="emoji-panel" hidden></div>
+
         <div class="composer-row">
+          <button class="icon-btn" id="btn-emoji" title="إيموجي"><svg class="ico"><use href="#i-smile"/></svg></button>
           <button class="icon-btn" id="btn-attach" title="إرفاق ملف"><svg class="ico"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-input" hidden />
           <textarea id="message-input" rows="1" placeholder="اكتب رسالة…" autocomplete="off"></textarea>
-          <button class="btn primary" id="btn-send"><svg class="ico"><use href="#i-send"/></svg> إرسال</button>
+          <button class="btn round primary" id="btn-send" title="إرسال"><svg class="ico"><use href="#i-send"/></svg></button>
+          <button class="btn round primary" id="btn-mic" title="سجّل رسالة صوتية"><svg class="ico"><use href="#i-mic"/></svg></button>
         </div>
+
         <div class="composer-options">
           <label class="chip-select">
             <span><svg class="ico sm"><use href="#i-clock"/></svg> تختفي بعد</span>
@@ -181,11 +197,18 @@
             <input type="checkbox" id="burn" />
             <span><svg class="ico sm"><use href="#i-flame"/></svg> تتحرق بعد القراءة</span>
           </label>
-          <span class="muted small" id="enc-badge"><svg class="ico sm"><use href="#i-lock"/></svg> مشفّر E2EE</span>
+          <span class="muted small" id="enc-badge"><svg class="ico sm"><use href="#i-lock"/></svg> مشفّر</span>
         </div>
       </footer>
     </div>
   </main>
+
+  <!-- شريط التنقل السفلي (الموبايل) -->
+  <nav class="bottom-nav" id="bottom-nav">
+    <button class="nav-item active" data-view="chats"><svg class="ico"><use href="#i-lock"/></svg><span>المحادثات</span></button>
+    <button class="nav-item" data-view="contacts"><svg class="ico"><use href="#i-users"/></svg><span>جهات الاتصال</span></button>
+    <button class="nav-item" data-view="profile"><svg class="ico"><use href="#i-user"/></svg><span>حسابي</span></button>
+  </nav>
 </div>
 
 <!-- ============ النوافذ ============ -->
