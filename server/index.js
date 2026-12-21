@@ -267,7 +267,7 @@ async function conversationView(convId, viewerId) {
   if (!conv) return null;
   const members = await db
     .prepare(
-      `SELECT u.id, u.email, u.display_name, u.identity_pub, u.sign_pub, u.avatar_color, u.last_seen_at, m.last_read_at
+      `SELECT u.id, u.email, u.display_name, u.identity_pub, u.sign_pub, u.avatar_color, u.last_seen_at, m.last_read_at, m.role
          FROM conversation_members m JOIN users u ON u.id = m.user_id
         WHERE m.conv_id = ?`,
     )
@@ -301,7 +301,9 @@ async function conversationView(convId, viewerId) {
       avatarColor: m.avatar_color || null,
       lastSeenAt: Number(m.last_seen_at || 0),
       online: isOnline(m.id),
+      role: m.role || 'member',
     })),
+    myRole: (mine && mine.role) || 'member',
     lastMessageAt: last ? Number(last.created_at) : Number(conv.created_at),
     lastMessage: last
       ? {
@@ -361,6 +363,19 @@ async function requireUser(req, res, url) {
   if (!user) { json(res, 401, { error: 'unauthorized' }); return null; }
   if (user._banned) { json(res, 403, { error: 'الحساب موقوف' }); return null; }
   return user;
+}
+
+async function memberRole(convId, userId) {
+  const row = await db.prepare('SELECT role FROM conversation_members WHERE conv_id = ? AND user_id = ?').get(convId, userId);
+  return row ? (row.role || 'member') : null;
+}
+
+async function requireGroupAdmin(res, convId, user) {
+  if ((await memberRole(convId, user.id)) !== 'admin') {
+    json(res, 403, { error: 'ده للمشرفين بس' });
+    return false;
+  }
+  return true;
 }
 
 async function requireOwner(req, res, url) {
@@ -646,6 +661,7 @@ route('POST', '/api/groups', async (req, res, url) => {
     .run(convId, 'group', name, 1, user.id, now());
   const ins = db.prepare('INSERT INTO conversation_members (conv_id, user_id, joined_at, last_read_at) VALUES (?, ?, ?, 0)');
   for (const m of memberIds) await ins.run(convId, m, now());
+  await db.prepare("UPDATE conversation_members SET role = 'admin' WHERE conv_id = ? AND user_id = ?").run(convId, user.id);
   for (const m of memberIds) push(m, { type: 'conversation', convId });
   json(res, 200, { conversation: await conversationView(convId, user.id) });
 });
@@ -656,6 +672,7 @@ route('POST', '/api/groups/:convId/members', async (req, res, url, params) => {
   const conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(params.convId);
   if (!conv || conv.type !== 'group') return json(res, 404, { error: 'لا توجد مجموعة' });
   if (!(await convMembers(conv.id)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  if (!(await requireGroupAdmin(res, conv.id, user))) return;
   const body = await readJson(req);
   const newMember = await db.prepare('SELECT * FROM users WHERE id = ?').get(String(body.userId || ''));
   if (!newMember) return json(res, 404, { error: 'مستخدم غير موجود' });

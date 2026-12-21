@@ -49,6 +49,7 @@ const REST_TABLE = (bigint, blob) => `
       user_id TEXT NOT NULL,
       joined_at ${bigint} NOT NULL,
       last_read_at ${bigint} NOT NULL DEFAULT 0,
+      role TEXT NOT NULL DEFAULT 'member',
       PRIMARY KEY (conv_id, user_id)
     );
     CREATE TABLE IF NOT EXISTS messages (
@@ -153,6 +154,8 @@ async function migrateSqlite(driver) {
   if (!(await cols('sessions')).includes('expires_at')) {
     await driver.exec('ALTER TABLE sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0');
   }
+  const mmcols = await cols('conversation_members');
+  if (!mmcols.includes('role')) await driver.exec("ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
   const mcols = await cols('messages');
   if (!mcols.includes('deleted_at')) await driver.exec('ALTER TABLE messages ADD COLUMN deleted_at BIGINT');
   if (!mcols.includes('deleted_by')) await driver.exec('ALTER TABLE messages ADD COLUMN deleted_by TEXT');
@@ -168,6 +171,7 @@ async function migratePostgres(driver) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE users ALTER COLUMN username DROP NOT NULL;
     ALTER TABLE sessions ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);

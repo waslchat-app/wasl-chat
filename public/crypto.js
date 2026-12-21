@@ -94,11 +94,60 @@ export async function aesDecrypt(keyBytes, ivB64, ctB64, aad) {
 
 /** Identity key pair for Diffie-Hellman. Private key is non-extractable. */
 export async function generateIdentity() {
-  const dh = await SUB.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-  const sign = await SUB.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  // Extractable on purpose: the private halves must be exportable for the
+  // passphrase-encrypted key backup, otherwise a new phone loses all history.
+  // They still never leave the device except inside that encrypted file.
+  const dh = await SUB.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const sign = await SUB.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const dhPub = b64(await SUB.exportKey('spki', dh.publicKey));
   const signPub = b64(await SUB.exportKey('spki', sign.publicKey));
-  return { dhPrivateKey: dh.privateKey, signPrivateKey: sign.privateKey, dhPub, signPub };
+  const dhPriv = b64(await SUB.exportKey('pkcs8', dh.privateKey));
+  const signPriv = b64(await SUB.exportKey('pkcs8', sign.privateKey));
+  return { dhPrivateKey: dh.privateKey, signPrivateKey: sign.privateKey, dhPub, signPub, dhPriv, signPriv };
+}
+
+/** Rebuild the identity key pair from a backup file. */
+export async function importIdentityFromBackup({ dhPriv, signPriv, dhPub, signPub }) {
+  const dhPrivateKey = await SUB.importKey('pkcs8', ub64(dhPriv), { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const signPrivateKey = await SUB.importKey('pkcs8', ub64(signPriv), { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+  return { dhPrivateKey, signPrivateKey, dhPub, signPub, dhPriv, signPriv };
+}
+
+/* ------------------------------------------------------------------ */
+/* passphrase-encrypted key backup                                     */
+/* ------------------------------------------------------------------ */
+
+const BACKUP_ITER = 210000;
+const backupAad = (iter) => enc(JSON.stringify({ v: 1, kind: 'dark-keybackup', iter }));
+
+export async function derivePassphraseKey(passphrase, saltB64, iterations = BACKUP_ITER) {
+  const base = await SUB.importKey('raw', enc(passphrase), 'PBKDF2', false, ['deriveBits']);
+  const bits = await SUB.deriveBits(
+    { name: 'PBKDF2', salt: ub64(saltB64), iterations, hash: 'SHA-256' }, base, 256,
+  );
+  return new Uint8Array(bits);
+}
+
+/** Encrypt a key bundle with a passphrase. Nothing is sent to the server. */
+export async function encryptBackup(bundle, passphrase) {
+  const salt = b64(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  const key = await derivePassphraseKey(passphrase, salt, BACKUP_ITER);
+  const { iv, ct } = await aesEncrypt(key, enc(JSON.stringify(bundle)), backupAad(BACKUP_ITER));
+  return { v: 1, kind: 'dark-keybackup', kdf: 'PBKDF2-SHA256', iter: BACKUP_ITER, salt, iv, ct };
+}
+
+/** Decrypt a backup file. Throws when the passphrase is wrong or the file is edited. */
+export async function decryptBackup(blob, passphrase) {
+  if (!blob || blob.kind !== 'dark-keybackup') throw new Error('الملف ده مش نسخة احتياطية من DARK');
+  const iter = Number(blob.iter) || BACKUP_ITER;
+  const key = await derivePassphraseKey(passphrase, blob.salt, iter);
+  let pt;
+  try {
+    pt = await aesDecrypt(key, blob.iv, blob.ct, backupAad(iter));
+  } catch {
+    throw new Error('كلمة السر غلط أو الملف اتغيّر');
+  }
+  return JSON.parse(dec(pt));
 }
 
 export async function importPublicDh(pubB64) {

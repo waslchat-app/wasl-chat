@@ -453,6 +453,25 @@ async function main() {
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
 
+  /* ---------- 9c. نسخة احتياطية للمفاتيح ---------- */
+  const idA = await C.generateIdentity();
+  check('المفاتيح الجديدة قابلة للتصدير', !!idA.dhPriv && !!idA.signPriv);
+  const bundle = {
+    v: 1,
+    identity: { dhPriv: idA.dhPriv, signPriv: idA.signPriv, dhPub: idA.dhPub, signPub: idA.signPub },
+    sessions: [['p1', { root: 'abc' }]],
+    groups: [['g1', { epoch: 1 }]],
+  };
+  const encBackup = await C.encryptBackup(bundle, 'passphrase-123');
+  const backAgain = await C.decryptBackup(encBackup, 'passphrase-123');
+  check('النسخة بتتفك بنفس كلمة السر', backAgain.identity.dhPub === idA.dhPub && backAgain.sessions[0][1].root === 'abc');
+  let wrongPass = false;
+  try { await C.decryptBackup(encBackup, 'wrong-passphrase'); } catch { wrongPass = true; }
+  check('كلمة سر غلط مش بتفتح النسخة', wrongPass);
+  const restoredId = await C.importIdentityFromBackup(backAgain.identity);
+  const testSig = await C.signMessage(restoredId.signPrivateKey, C.enc('hello'));
+  check('المفاتيح المسترجعة بتوقّع ويتحقق منها', await C.verifyMessage(idA.signPub, testSig, C.enc('hello')));
+
   /* ---------- 9b. حذف الرسائل والمسح والأرشفة ---------- */
   const delText = 'رسالة هتتحذف للجميع ' + tag;
   await saad.sendDirect(nourPub, conv.id, { t: 'text', text: delText, at: Date.now() });

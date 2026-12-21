@@ -249,22 +249,26 @@ async function boot() {
 
   let identity = await idbGet('keys', 'identity');
   if (!identity) {
+    const serverHasKeys = !!user.identityPub;
+    if (serverHasKeys) {
+      // Opening the account on a surface with no keys: this is the moment old
+      // messages can be lost forever, so ask before generating anything.
+      const choice = await askNewSurface();
+      if (choice === 'restore') {
+        const done = await restoreKeysFlow();
+        if (done) { location.reload(); return; }
+      }
+    }
     identity = await C.generateIdentity();
-    await idbSet('keys', 'identity', {
-      dhPrivateKey: identity.dhPrivateKey,
-      signPrivateKey: identity.signPrivateKey,
-      dhPub: identity.dhPub,
-      signPub: identity.signPub,
-    });
-    // Server had older keys (new device): publish the new ones.
-    if (user.identityPub !== identity.dhPub) {
+    await saveIdentity(identity);
+    if (serverHasKeys && user.identityPub !== identity.dhPub) {
       await api('/api/identity', { method: 'POST', body: { identityPub: identity.dhPub, signPub: identity.signPub } });
       S.me.identityPub = identity.dhPub;
       S.me.signPub = identity.signPub;
-      toast('اتولدت مفاتيح جديدة على الجهاز ده، والمحادثات القديمة مش هتتقرأ هنا.');
     }
   }
   S.identity = identity;
+  S.keysBackupable = !!identity.dhPriv;
 
   $('#auth').hidden = true;
   $('#app').hidden = false;
@@ -2297,6 +2301,200 @@ function exportChat(conv) {
   toast('اتصدّرت المحادثة');
 }
 
+/* ================= نسخة احتياطية للمفاتيح ================= */
+
+async function saveIdentity(identity) {
+  await idbSet('keys', 'identity', {
+    dhPrivateKey: identity.dhPrivateKey,
+    signPrivateKey: identity.signPrivateKey,
+    dhPub: identity.dhPub,
+    signPub: identity.signPub,
+    dhPriv: identity.dhPriv || null,
+    signPriv: identity.signPriv || null,
+  });
+}
+
+/** Shown before a brand-new key is generated on a surface that has none. */
+function askNewSurface() {
+  return new Promise((resolve) => {
+    openModal((body) => {
+      body.append(el('h3', null, 'الجهاز ده مافيهوش مفاتيح حسابك'));
+      body.append(el('p', 'sub', 'مفاتيح التشفير مش على السيرفر، فهي مش موجودة هنا. لو كمّلت بمفاتيح جديدة، الرسايل القديمة مش هتتقرأ على الجهاز ده ولا على غيره.'));
+      const restore = el('button', 'btn primary full', 'عندي نسخة احتياطية — استرجعها');
+      restore.addEventListener('click', () => { closeModal(); resolve('restore'); });
+      const fresh = el('button', 'btn ghost full', 'كمّل بمفاتيح جديدة');
+      fresh.addEventListener('click', () => { closeModal(); resolve('new'); });
+      body.append(restore, fresh);
+    });
+  });
+}
+
+async function readStoreAll(store) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const out = [];
+    const rq = db.transaction(store, 'readonly').objectStore(store).openCursor();
+    rq.onsuccess = () => {
+      const cur = rq.result;
+      if (cur) { out.push([cur.key, cur.value]); cur.continue(); } else resolve(out);
+    };
+    rq.onerror = () => reject(rq.error);
+  });
+}
+
+async function collectBackup() {
+  const identity = S.identity || (await idbGet('keys', 'identity'));
+  if (!identity || !identity.dhPriv) {
+    throw new Error('المفاتيح على الجهاز ده اتعملت بنسخة قديمة ومش قابلة للتصدير. اعمل «ترقية المفاتيح» الأول.');
+  }
+  return {
+    v: 1,
+    createdAt: Date.now(),
+    account: { id: S.me.id, displayName: S.me.displayName, email: S.me.email || null },
+    identity: { dhPriv: identity.dhPriv, signPriv: identity.signPriv, dhPub: identity.dhPub, signPub: identity.signPub },
+    sessions: await readStoreAll('sessions'),
+    groups: await readStoreAll('groups'),
+  };
+}
+
+function downloadJson(obj, filename) {
+  const blob = new Blob([JSON.stringify(obj)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+function openKeyBackup() {
+  const ok = S.keysBackupable;
+  openModal((body) => {
+    body.append(el('h3', null, 'نسخة احتياطية للمفاتيح'));
+    body.append(el('p', 'sub', ok
+      ? 'المفاتيح بتتخزن مشفّرة بكلمة سر إنت تختارها، والسيرفر مش بيشوفها. بيها تقدر تفتح حسابك على جهاز جديد وتقرأ رسايلك القديمة.'
+      : 'المفاتيح على الجهاز ده اتعملت بنسخة أقدم من التطبيق ومش ممكن تتصدّر. تقدر تعمل ترقية للمفاتيح، وبعدها النسخة الاحتياطية تشتغل — بس الرسايل القديمة هتفضل متقروءة على الجهاز ده بس.'));
+    if (ok) {
+      const exp = el('button', 'btn primary full', 'تصدير نسخة');
+      exp.addEventListener('click', () => { closeModal(); exportKeysFlow(); });
+      body.append(exp);
+    } else {
+      const up = el('button', 'btn primary full', 'ترقية المفاتيح');
+      up.addEventListener('click', () => { closeModal(); upgradeKeysFlow(); });
+      body.append(up);
+    }
+    const rest = el('button', 'btn ghost full', 'استرجاع من ملف');
+    rest.addEventListener('click', () => { closeModal(); restoreKeysFlow(); });
+    body.append(rest);
+    const close = el('button', 'btn ghost full', 'إغلاق');
+    close.addEventListener('click', closeModal);
+    body.append(close);
+  });
+}
+
+function exportKeysFlow() {
+  openModal((body) => {
+    body.append(el('h3', null, 'كلمة سر للنسخة'));
+    body.append(el('p', 'sub', 'اختار كلمة سر قوية. من غيرها الملف مفتوحش، ومحدش يقدر يسترجعها لك.'));
+    const f = el('label', 'field');
+    f.append(el('span', null, 'كلمة السر'));
+    const pass = el('input');
+    pass.type = 'password';
+    f.append(pass);
+    const f2 = el('label', 'field');
+    f2.append(el('span', null, 'تأكيد كلمة السر'));
+    const pass2 = el('input');
+    pass2.type = 'password';
+    f2.append(pass2);
+    const go = el('button', 'btn primary full', 'صدّر');
+    go.addEventListener('click', async () => {
+      if (pass.value.length < 8) return toast('كلمة السر 8 حروف على الأقل', true);
+      if (pass.value !== pass2.value) return toast('كلمتا السر مش زي بعض', true);
+      try {
+        toast('بنشفّر النسخة…');
+        const bundle = await collectBackup();
+        const enc = await C.encryptBackup(bundle, pass.value);
+        downloadJson(enc, 'dark-keys-' + new Date().toISOString().slice(0, 10) + '.json');
+        closeModal();
+        toast('النسخة اتنزلت. خزّنها في مكان آمن.');
+      } catch (e) { toast(e.message, true); }
+    });
+    body.append(f, f2, go);
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(cancel);
+  });
+}
+
+async function restoreKeysFlow() {
+  return new Promise((resolve) => {
+    openModal((body) => {
+      body.append(el('h3', null, 'استرجاع المفاتيح'));
+      body.append(el('p', 'sub', 'اختار ملف النسخة الاحتياطية واكتب كلمة السر. ده هيستبدل مفاتيح الجهاز ده بمفاتيح النسخة.'));
+      const f = el('label', 'field');
+      f.append(el('span', null, 'ملف النسخة'));
+      const file = el('input');
+      file.type = 'file';
+      file.accept = '.json,application/json';
+      f.append(file);
+      const f2 = el('label', 'field');
+      f2.append(el('span', null, 'كلمة السر'));
+      const pass = el('input');
+      pass.type = 'password';
+      f2.append(pass);
+      const go = el('button', 'btn primary full', 'استرجع');
+      go.addEventListener('click', async () => {
+        try {
+          const chosen = file.files && file.files[0];
+          if (!chosen) return toast('اختار ملف النسخة', true);
+          const text = await chosen.text();
+          const blob = JSON.parse(text);
+          const bundle = await C.decryptBackup(blob, pass.value);
+          const identity = await C.importIdentityFromBackup(bundle.identity);
+          await saveIdentity(identity);
+          for (const [k, v] of bundle.sessions || []) await idbSet('sessions', k, v);
+          for (const [k, v] of bundle.groups || []) await idbSet('groups', k, v);
+          await api('/api/identity', { method: 'POST', body: { identityPub: identity.dhPub, signPub: identity.signPub } });
+          closeModal();
+          toast('المفاتيح رجعت. بنعيد تحميل التطبيق…');
+          setTimeout(() => location.reload(), 900);
+          resolve(true);
+        } catch (e) {
+          toast(e.message, true);
+          resolve(false);
+        }
+      });
+      body.append(f, f2, go);
+      const cancel = el('button', 'btn ghost full', 'إلغاء');
+      cancel.addEventListener('click', () => { closeModal(); resolve(false); });
+      body.append(cancel);
+    });
+  });
+}
+
+function upgradeKeysFlow() {
+  openModal((body) => {
+    body.append(el('h3', null, 'ترقية المفاتيح'));
+    body.append(el('p', 'sub', 'هنعمل مفتاح جديد على الجهاز ده يسمح بالنسخ الاحتياطي. الرسايل القديمة هتفضل متقروءة هنا من الكاش، لكن أي جهاز جديد هيعتمد على النسخة الاحتياطية الجديدة.'));
+    const go = el('button', 'btn primary full', 'اعمل الترقية');
+    go.addEventListener('click', async () => {
+      try {
+        const identity = await C.generateIdentity();
+        await saveIdentity(identity);
+        await api('/api/identity', { method: 'POST', body: { identityPub: identity.dhPub, signPub: identity.signPub } });
+        S.identity = identity;
+        S.keysBackupable = true;
+        S.me.identityPub = identity.dhPub;
+        closeModal();
+        toast('المفاتيح اتحدّثت. تقدر تصدّر نسخة احتياطية دلوقتي.');
+      } catch (e) { toast(e.message, true); }
+    });
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(go, cancel);
+  });
+}
+
 /* ---------- بحث ---------- */
 
 $('#conv-filter').addEventListener('input', (e) => {
@@ -2486,6 +2684,9 @@ function fmtBytes(n) {
 function openProfile() {
   openModal((body) => {
     body.append(el('h3', null, 'حسابي'));
+    const keyBtn = el('button', 'btn ghost full', '🔑 نسخة احتياطية للمفاتيح');
+    keyBtn.addEventListener('click', openKeyBackup);
+    body.append(keyBtn);
     body.append(el('p', 'sub', `${S.me.email} · ${S.me.role === 'owner' ? 'مالك التطبيق' : 'عضو'} · من ${new Date(S.me.createdAt).toLocaleDateString('ar-EG')}`));
 
     const nameField = el('label', 'field');
