@@ -837,3 +837,9 @@ html[data-theme-accent="theme-amber"] { --accent: #d99a2b; }
 }
 .status-text { color: #fff; font-size: 22px; line-height: 1.5; }
 .status-when { color: rgba(255,255,255,.7); font-size: 12px; }
+.status-stage.wall-g1 { background: linear-gradient(160deg,#0b1f1a,#123028); }
+.status-stage.wall-g2 { background: linear-gradient(160deg,#241a12,#3a2a1a); }
+.status-stage.wall-g3 { background: linear-gradient(160deg,#0a1729,#102a45); }
+.status-stage.wall-g4 { background: linear-gradient(160deg,#1a1030,#2b1a4a); }
+.status-stage.wall-g5 { background: linear-gradient(160deg,#15181b,#23282d); }
+.status-stage.wall-g6 { background: linear-gradient(160deg,#2a1420,#3d1c2c); }
