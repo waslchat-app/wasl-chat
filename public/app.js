@@ -786,7 +786,7 @@ async function sendSealed(conv, peer, payload) {
     ttlMs: payload.ttl || 0,
   });
   await cachePayload(res.message.id, payload);
-  if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
+  if (payload.t === 'reaction' || payload.t === 'vote') { S.rendered.add(res.message.id); return res.message; }
   S.lastByConv.set(conv.id, payload);
   if (S.active && S.active.id === conv.id) {
     renderMessage(res.message, payload);
@@ -830,7 +830,7 @@ async function sendEncrypted(conv, payload) {
     },
   });
   await cachePayload(res.message.id, payload);
-  if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
+  if (payload.t === 'reaction' || payload.t === 'vote') { S.rendered.add(res.message.id); return res.message; }
   S.lastByConv.set(conv.id, payload);
   if (S.active && S.active.id === conv.id) {
     renderMessage(res.message, payload);
@@ -1119,7 +1119,7 @@ async function sendGroup(conv, payload) {
     },
   });
   await cachePayload(res.message.id, payload);
-  if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
+  if (payload.t === 'reaction' || payload.t === 'vote') { S.rendered.add(res.message.id); return res.message; }
   renderMessage(res.message, payload);
   scrollToBottom();
   return res.message;
@@ -1382,6 +1382,12 @@ function maybeDaySeparator(convId, ts) {
 
 function renderMessage(msg, payload) {
   if (S.rendered.has(msg.id)) return;
+  if (payload && payload.t === 'vote') {
+    // A vote is not a bubble: it only updates the poll it belongs to.
+    S.rendered.add(msg.id);
+    applyVote(msg, payload);
+    return;
+  }
   const mine = msg.senderId === S.me.id;
   maybeDaySeparator(msg.convId, msg.createdAt);
   const node = el('div', 'msg ' + (mine ? 'mine' : 'theirs'));
