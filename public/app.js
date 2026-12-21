@@ -2558,8 +2558,11 @@ function renderStatusBar() {
   self.append(selfRing);
   self.append(el('span', 'status-name', 'حالتي'));
   self.addEventListener('click', () => {
-    if (mine.length) openStatusViewer({ self: true });
-    else composeStatus();
+    if (!mine.length) { composeStatus(); return; }
+    openSheet([
+      { label: 'حالة جديدة', icon: 'plus', run: () => composeStatus() },
+      { label: 'شوف حالتي', icon: 'user', run: () => openStatusViewer({ self: true }) },
+    ]);
   });
   bar.append(self);
 
