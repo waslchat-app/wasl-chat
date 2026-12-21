@@ -1949,6 +1949,14 @@ async function renderAdminLog(box) {
   try { await boot(); } catch { localStorage.removeItem(TOKEN_KEY); }
 })();
 
+/* ---------- PWA ---------- */
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* http or old browser */ });
+  });
+}
+
 // expose a little surface for the automated browser test
 window.__dark = { state: S, sendTextMessage, openConv };
 window.__sakinah = window.__dark;
