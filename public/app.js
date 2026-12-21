@@ -242,6 +242,7 @@ $('#auth-form').addEventListener('submit', async (e) => {
 /* ================= boot ================= */
 
 async function boot() {
+  applyTheme2(localStorage.getItem('dark.accent') || '');
   const { user, config } = await api('/api/me');
   S.me = user;
   if (config) S.cfg = config;
@@ -1394,6 +1395,10 @@ function renderMessage(msg, payload) {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
     if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
     bubble.append(renderFile(payload));
+  } else if (payload.t === 'contact') {
+    bubble.append(renderContact(payload));
+  } else if (payload.t === 'location') {
+    bubble.append(renderLocation(payload));
   } else {
     bubble.textContent = '—';
   }
@@ -1512,13 +1517,12 @@ function renderFile(payload) {
   if ((payload.mime || '').startsWith('image/')) {
     const img = el('img');
     img.alt = payload.name || 'صورة مشفّرة';
-    img.title = 'اضغط للتحميل';
+    img.title = 'اضغط للعرض والتكبير';
     img.addEventListener('click', async () => {
-      const plain = await load();
-      const url = URL.createObjectURL(new Blob([plain], { type: payload.mime }));
-      const a = el('a');
-      a.href = url; a.download = payload.name || 'image';
-      a.click();
+      try {
+        const plain = await load();
+        openViewer(URL.createObjectURL(new Blob([plain], { type: payload.mime })), payload.name || '');
+      } catch (e) { toast(e.message, true); }
     });
     load().then((plain) => {
       img.src = URL.createObjectURL(new Blob([plain], { type: payload.mime }));
@@ -1962,6 +1966,15 @@ function applyWallpaper(conv) {
   box.className = 'messages' + (conv && conv.wallpaper ? ' wall-' + conv.wallpaper : '');
 }
 
+const THEMES = [
+  ['', 'أخضر DARK'], ['theme-blue', 'أزرق'], ['theme-purple', 'بنفسجي'], ['theme-rose', 'وردي'], ['theme-amber', 'عسلي'],
+];
+
+function applyTheme2(name) {
+  document.documentElement.dataset.themeAccent = name || '';
+  localStorage.setItem('dark.accent', name || '');
+}
+
 function openWallpaperPicker(conv) {
   openModal((body) => {
     body.append(el('h3', null, 'خلفية المحادثة'));
@@ -1976,7 +1989,19 @@ function openWallpaperPicker(conv) {
       grid.append(cell);
     }
     body.append(grid);
-    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    body.append(el('h3', null, 'ثيم التطبيق'));
+    const themes = el('div', 'wall-grid');
+    for (const [key, label] of THEMES) {
+      const cell = el('button', 'wall-cell' + (key ? ' ' + key : '') + ((localStorage.getItem('dark.accent') || '') === key ? ' selected' : ''), label);
+      cell.addEventListener('click', () => {
+        applyTheme2(key);
+        themes.querySelectorAll('.wall-cell').forEach((n) => n.classList.remove('selected'));
+        cell.classList.add('selected');
+      });
+      themes.append(cell);
+    }
+    body.append(themes);
+    const cancel = el('button', 'btn ghost full', 'تمام');
     cancel.addEventListener('click', closeModal);
     body.append(cancel);
   });
@@ -2014,8 +2039,12 @@ function openChatMenu() {
     { label: muted ? 'الكتم' : 'كتم الإشعارات', icon: 'bell', run: () => openMuteMenu(conv) },
     { label: conv.archived ? 'إلغاء الأرشفة' : 'أرشفة المحادثة', icon: 'archive', run: () => setConvState(conv, { archived: !conv.archived }) },
     { label: conv.pinned ? 'إلغاء التثبيت' : 'تثبيت المحادثة', icon: 'pin', run: () => setConvState(conv, { pinned: !conv.pinned }) },
-    { label: 'الخلفية', icon: 'image', run: () => openWallpaperPicker(conv) },
+    { label: 'الخلفية والثيم', icon: 'image', run: () => openWallpaperPicker(conv) },
+    { label: 'المعرض', icon: 'file', run: () => openGallery(conv) },
     { label: 'الرسائل المميزة', icon: 'star', run: () => openStarred(conv) },
+    { label: 'مشاركة جهة اتصال', icon: 'userplus', run: () => pickContact() },
+    { label: 'مشاركة الموقع', icon: 'pin', run: () => shareLocation() },
+    { label: 'تصدير المحادثة', icon: 'copy', run: () => exportChat(conv) },
     { label: 'مسح المحادثة', icon: 'trash', danger: true, run: () => confirmClear(conv) },
   ]);
 }
@@ -2073,6 +2102,199 @@ function openStarred(conv) {
     close.addEventListener('click', closeModal);
     body.append(close);
   });
+}
+
+/* ================= جهة اتصال وموقع ================= */
+
+function renderContact(payload) {
+  const wrap = el('div', 'card contact-card');
+  const av = el('div', 'avatar', initials(payload.name || '؟'));
+  const body = el('div', 'card-body');
+  body.append(el('strong', null, payload.name || 'جهة اتصال'));
+  body.append(el('div', 'muted small', 'جهة اتصال على DARK'));
+  wrap.append(av, body);
+  const go = el('button', 'btn ghost sm', 'محادثة');
+  go.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      const { conversation } = await api('/api/conversations/direct', { method: 'POST', body: { peerId: payload.userId } });
+      await refreshConvs();
+      await openConv(conversation.id);
+    } catch (err) { toast(err.message, true); }
+  });
+  wrap.append(go);
+  return wrap;
+}
+
+function renderLocation(payload) {
+  const wrap = el('div', 'card location-card');
+  wrap.append(el('div', 'muted small', '📍 موقع'));
+  wrap.append(el('strong', null, payload.label || `${Number(payload.lat).toFixed(4)}, ${Number(payload.lon).toFixed(4)}`));
+  const link = el('a', 'btn ghost sm', 'افتح في الخريطة');
+  link.href = `https://www.google.com/maps?q=${Number(payload.lat)},${Number(payload.lon)}`;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.addEventListener('click', (e) => e.stopPropagation());
+  wrap.append(link);
+  return wrap;
+}
+
+function pickContact() {
+  openModal((body) => {
+    body.append(el('h3', null, 'مشاركة جهة اتصال'));
+    if (!S.users.length) body.append(el('p', 'muted small', 'مفيش مستخدمين تانيين لسه.'));
+    for (const u of S.users) {
+      const row = el('div', 'conv');
+      row.append(el('div', 'avatar', initials(u.displayName)));
+      const b = el('div', 'conv-body');
+      b.append(el('strong', null, u.displayName));
+      row.append(b);
+      row.addEventListener('click', async () => {
+        closeModal();
+        try {
+          await sendEncrypted(S.active, { t: 'contact', name: u.displayName, userId: u.id, at: Date.now() });
+        } catch (e) { toast(e.message, true); }
+      });
+      body.append(row);
+    }
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(cancel);
+  });
+}
+
+function shareLocation() {
+  if (!navigator.geolocation) return toast('المتصفح مش بيدعم الموقع', true);
+  toast('بنجيب موقعك…');
+  navigator.geolocation.getCurrentPosition(async (pos) => {
+    try {
+      await sendEncrypted(S.active, {
+        t: 'location',
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        at: Date.now(),
+      });
+    } catch (e) { toast(e.message, true); }
+  }, (err) => toast('مش قادر أجيب الموقع: ' + err.message, true), { timeout: 15000 });
+}
+
+/* ================= المعرض وعارض الصور ================= */
+
+async function fileUrl(payload) {
+  const res = await fetch('/api/files/' + payload.fileId, { headers: { authorization: 'Bearer ' + S.token } });
+  if (!res.ok) throw new Error('تعذر تحميل الملف');
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const plain = await C.decryptFile(payload.key, payload.iv, C.b64(bytes));
+  return URL.createObjectURL(new Blob([plain], { type: payload.mime || 'application/octet-stream' }));
+}
+
+function openViewer(url, caption) {
+  const wrap = el('div', 'viewer');
+  const img = el('img');
+  img.src = url;
+  img.alt = caption || '';
+  wrap.append(img);
+  const close = el('button', 'viewer-close', '✕');
+  close.addEventListener('click', () => wrap.remove());
+  wrap.append(close);
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let drag = null;
+  const paint = () => { img.style.transform = `translate(${tx}px,${ty}px) scale(${scale})`; };
+  wrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    scale = Math.min(6, Math.max(1, scale - e.deltaY * 0.002));
+    if (scale === 1) { tx = 0; ty = 0; }
+    paint();
+  }, { passive: false });
+  wrap.addEventListener('pointerdown', (e) => { drag = { x: e.clientX - tx, y: e.clientY - ty }; });
+  wrap.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    tx = e.clientX - drag.x;
+    ty = e.clientY - drag.y;
+    paint();
+  });
+  wrap.addEventListener('pointerup', () => { drag = null; });
+  wrap.addEventListener('pointerleave', () => { drag = null; });
+  let lastDist = 0;
+  wrap.addEventListener('touchmove', (e) => {
+    if (e.touches.length !== 2) return;
+    e.preventDefault();
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    if (lastDist) {
+      scale = Math.min(6, Math.max(1, scale * (d / lastDist)));
+      paint();
+    }
+    lastDist = d;
+  }, { passive: false });
+  wrap.addEventListener('touchend', () => { lastDist = 0; });
+  document.body.append(wrap);
+}
+
+function openGallery(conv) {
+  const items = [];
+  for (const [id, p] of S.payloads) {
+    if (!p || (p.t !== 'file' && p.t !== 'voice')) continue;
+    if (!S.rendered.has(id)) continue;
+    items.push([id, p]);
+  }
+  openModal((body) => {
+    body.append(el('h3', null, 'معرض المحادثة'));
+    if (!items.length) body.append(el('p', 'muted small', 'مفيش ملفات أو رسائل صوتية في المحادثة دي.'));
+    const grid = el('div', 'gallery-grid');
+    for (const [id, p] of items) {
+      const isImage = (p.mime || '').startsWith('image/');
+      const cell = el('button', 'gallery-cell');
+      if (isImage) {
+        cell.append(el('div', 'gallery-ph', '🖼'));
+        fileUrl(p).then((u) => { cell.innerHTML = ''; const img = el('img'); img.src = u; cell.append(img); }).catch(() => {});
+        cell.addEventListener('click', async () => {
+          try { openViewer(await fileUrl(p), p.name || ''); } catch (e) { toast(e.message, true); }
+        });
+      } else {
+        cell.append(el('div', 'gallery-ph', p.t === 'voice' ? '🎤' : '📎'));
+        cell.append(el('span', 'small', (p.name || (p.t === 'voice' ? 'رسالة صوتية' : 'ملف')).slice(0, 18)));
+        cell.addEventListener('click', () => { closeModal(); scrollToMsg(id); });
+      }
+      grid.append(cell);
+    }
+    body.append(grid);
+    const close = el('button', 'btn ghost full', 'تمام');
+    close.addEventListener('click', closeModal);
+    body.append(close);
+  });
+}
+
+/* ================= تصدير المحادثة ================= */
+
+function exportChat(conv) {
+  const lines = [];
+  lines.push('DARK — تصدير محادثة: ' + convTitle(conv));
+  lines.push('تاريخ التصدير: ' + new Date().toLocaleString('ar-EG'));
+  lines.push('عدد الرسائل: ' + S.rendered.size);
+  lines.push('');
+  const nodes = [...document.querySelectorAll('#messages .msg')];
+  for (const node of nodes) {
+    const id = node.dataset.msg;
+    const p = S.payloads.get(id);
+    const time = node.querySelector('.msg-meta span') ? node.querySelector('.msg-meta span').textContent : '';
+    if (node.dataset.deleted === '1') { lines.push(`[${time}] (رسالة محذوفة)`); continue; }
+    if (!p) continue;
+    if (p.t === 'text') lines.push(`[${time}] ${p.text}`);
+    else if (p.t === 'voice') lines.push(`[${time}] 🎤 رسالة صوتية (${fmtDur(p.dur || 0)})`);
+    else if (p.t === 'file') lines.push(`[${time}] 📎 ${p.name || 'ملف'} (${fmtBytes(p.size || 0)})`);
+    else if (p.t === 'contact') lines.push(`[${time}] 👤 جهة اتصال: ${p.name}`);
+    else if (p.t === 'location') lines.push(`[${time}] 📍 موقع: ${p.lat}, ${p.lon}`);
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'dark-' + convTitle(conv).replace(/[^\w\u0600-\u06FF-]+/g, '_').slice(0, 30) + '.txt';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  toast('اتصدّرت المحادثة');
 }
 
 /* ---------- بحث ---------- */

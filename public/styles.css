@@ -633,3 +633,75 @@ input.settings-input {
 .del-body { display: flex; align-items: center; gap: 6px; }
 .bubble.deleted .text { white-space: normal; word-break: break-word; }
 .bubble.deleted .msg-meta { display: block; margin-top: 2px; }
+
+/* ثيمات الألوان */
+html[data-theme-accent="theme-blue"] { --accent: #2f80ed; }
+html[data-theme-accent="theme-purple"] { --accent: #8b5cf6; }
+html[data-theme-accent="theme-rose"] { --accent: #e5487f; }
+html[data-theme-accent="theme-amber"] { --accent: #d99a2b; }
+.wall-cell.theme-blue { background: linear-gradient(140deg,#10365e,#1b4d7a); }
+.wall-cell.theme-purple { background: linear-gradient(140deg,#2a1a4a,#3d2a63); }
+.wall-cell.theme-rose { background: linear-gradient(140deg,#4a1a2c,#6b2438); }
+.wall-cell.theme-amber { background: linear-gradient(140deg,#4a3a12,#6b5320); }
+
+/* بطاقات جهة الاتصال والموقع */
+.card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255,255,255,.05);
+  border-radius: 12px;
+  padding: 8px 10px;
+  margin: 2px 0;
+  max-width: 260px;
+}
+.card .card-body { display: flex; flex-direction: column; min-width: 0; }
+.card-body strong { font-size: 14px; }
+.btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 10px; margin-inline-start: auto; text-decoration: none; }
+.location-card { flex-direction: column; align-items: flex-start; gap: 4px; }
+
+/* المعرض وعارض الصور */
+.gallery-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 16px; }
+.gallery-cell {
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: 10px;
+  background: var(--panel2, #182229);
+  color: var(--text, #e9edef);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  overflow: hidden;
+  cursor: pointer;
+  font: inherit;
+  padding: 4px;
+}
+.gallery-cell img { width: 100%; height: 100%; object-fit: cover; }
+.gallery-ph { font-size: 22px; }
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(0,0,0,.94);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+}
+.viewer img { max-width: 100%; max-height: 100%; transform-origin: center; }
+.viewer-close {
+  position: absolute;
+  top: 14px;
+  inset-inline-end: 14px;
+  background: rgba(255,255,255,.14);
+  border: 0;
+  color: #fff;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  font-size: 18px;
+  cursor: pointer;
+}

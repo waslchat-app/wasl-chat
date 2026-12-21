@@ -103,6 +103,29 @@ async function claimOwnerSlot(uid) {
   return (await ownerId()) === uid;
 }
 
+/** Server-side assignment of the owner slot (never reachable from signup). */
+async function setOwnerSlot(uid) {
+  const cur = await ownerId();
+  if (cur) await db.prepare('UPDATE app_settings SET value = ? WHERE key = ?').run(uid, 'owner_id');
+  else await db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run('owner_id', uid);
+}
+
+/**
+ * Ownership recovery: the account whose email matches OWNER_EMAIL is the owner.
+ * It is applied on any authenticated request, so a fresh login is enough to
+ * restore the role even if the database lost it.
+ */
+async function syncOwnerFromEnv(user) {
+  const want = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  if (!want || !user || !user.email) return user;
+  if (String(user.email).toLowerCase() !== want) return user;
+  if ((user.role || 'user') === 'owner') return user;
+  await db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(user.id);
+  await setOwnerSlot(user.id);
+  user.role = 'owner';
+  return user;
+}
+
 async function logAdmin(actorId, action, target, detail) {
   await db
     .prepare('INSERT INTO admin_log (id, actor_id, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -329,6 +352,7 @@ async function authUser(req, url) {
   if (!exp || exp - now() < SESSION_TTL_MS - SESSION_REFRESH_MS) {
     await db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(now() + SESSION_TTL_MS, t);
   }
+  await syncOwnerFromEnv(user);
   return user;
 }
 
@@ -408,17 +432,12 @@ route('POST', '/api/register', async (req, res) => {
     return json(res, 409, { error: 'الإيميل ده مسجل قبل كده' });
   }
 
-  // The owner slot: the display name admin1 claims it, once, ever. The name is
-  // reserved afterwards so nobody can register or rename themselves into it.
-  const wantsOwner = displayName.toLowerCase() === OWNER_NAME;
-  if (wantsOwner && (await ownerId())) return json(res, 409, { error: 'الاسم admin1 محجوز' });
+  // Ownership is never granted by the public signup path. The name admin1 is
+  // reserved for the owner account, so nobody can take it either.
+  if (displayName.toLowerCase() === OWNER_NAME) return json(res, 409, { error: 'الاسم admin1 محجوز' });
 
   const uid = id('u');
-  let owner = false;
-  if (wantsOwner) {
-    owner = await claimOwnerSlot(uid);
-    if (!owner) return json(res, 409, { error: 'الاسم admin1 محجوز' });
-  }
+  const owner = false;
   const salt = crypto.randomBytes(16).toString('hex');
   try {
     await db.prepare(
@@ -436,7 +455,8 @@ route('POST', '/api/register', async (req, res) => {
   await db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
     .run(t, uid, now(), now() + SESSION_TTL_MS);
   const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
-  json(res, 200, { token: t, user: publicUser(user), owner });
+  await syncOwnerFromEnv(user);
+  json(res, 200, { token: t, user: publicUser(user), owner: (user.role || 'user') === 'owner' });
 });
 
 route('POST', '/api/login', async (req, res) => {
@@ -464,7 +484,8 @@ route('POST', '/api/login', async (req, res) => {
   await db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
     .run(t, row.id, now(), now() + SESSION_TTL_MS);
   await db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now(), row.id);
-  json(res, 200, { token: t, user: publicUser(row) });
+  await syncOwnerFromEnv(row);
+  json(res, 200, { token: t, user: publicUser(row), owner: (row.role || 'user') === 'owner' });
 });
 
 route('POST', '/api/logout', async (req, res, url) => {
@@ -501,18 +522,9 @@ route('POST', '/api/me/profile', async (req, res, url) => {
   if (displayName.length < 2 || displayName.length > 40) {
     return json(res, 400, { error: 'الاسم الظاهر لازم يكون من 2 لـ 40 حرف' });
   }
-  // admin1 stays reserved for the one owner account.
-  if (displayName.toLowerCase() === OWNER_NAME) {
-    if ((user.role || 'user') === 'owner') {
-      // already the owner, nothing to claim
-    } else if (await ownerId()) {
-      return json(res, 403, { error: 'الاسم admin1 محجوز' });
-    } else if (!(await claimOwnerSlot(user.id))) {
-      return json(res, 403, { error: 'الاسم admin1 محجوز' });
-    } else {
-      await db.prepare("UPDATE users SET role = 'owner' WHERE id = ?").run(user.id);
-      await logAdmin(user.id, 'claim-owner', user.id, { email: user.email });
-    }
+  // admin1 stays reserved for the owner account; renaming never grants the role.
+  if (displayName.toLowerCase() === OWNER_NAME && (user.role || 'user') !== 'owner') {
+    return json(res, 403, { error: 'الاسم admin1 محجوز' });
   }
   const color = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || '')) ? String(body.avatarColor) : null;
   await db.prepare('UPDATE users SET display_name = ?, avatar_color = ? WHERE id = ?')

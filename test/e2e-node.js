@@ -517,15 +517,17 @@ async function main() {
   const nourClearedAgain = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('المحادثة الممسوحة بتفضل ممسوحة بعد إعادة التحميل', nourClearedAgain.messages.length === 0);
 
-  /* ---------- 12. المالك admin1 ولوحة التحكم ---------- */
-  const owner = await new Client('المالك').register(`owner_${tag}@test.local`, 'admin1');
-  check('أول حساب اسمه admin1 بقى مالك التطبيق', owner.owner === true && owner.me.role === 'owner', JSON.stringify(owner.me));
-
-  let secondRefused = '';
+  /* ---------- 12. المالك ولوحة التحكم ---------- */
+  let claimRefused = '';
   try {
-    await new Client('تاني').register(`owner2_${tag}@test.local`, 'ADMIN1');
-  } catch (e) { secondRefused = e.message; }
-  check('تاني حد يكتب admin1 بيترفض (الاسم اتحجز)', /admin1|409/.test(secondRefused), secondRefused);
+    await new Client('طامع').register(`claim_${tag}@test.local`, 'admin1');
+  } catch (e) { claimRefused = e.message; }
+  check('التسجيل باسم admin1 مرفوض — التسجيل العام مش بيدّي ملكية', /admin1|409/.test(claimRefused), claimRefused);
+
+  const ownerEmail = process.env.OWNER_EMAIL;
+  if (!ownerEmail) throw new Error('OWNER_EMAIL must be set for the owner tests');
+  const owner = await new Client('المالك').register(ownerEmail, 'المالك');
+  check('الحساب اللي إيميله OWNER_EMAIL بقى مالك عند أول طلب', owner.me.role === 'owner', JSON.stringify(owner.me));
 
   let renameRefused = false;
   try { await nour.api('/api/me/profile', { method: 'POST', body: { displayName: 'admin1' } }); } catch { renameRefused = true; }
