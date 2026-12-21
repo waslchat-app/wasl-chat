@@ -341,7 +341,7 @@ function renderConvList() {
   if (!S.convs.length) {
     const empty = el('p', 'muted small');
     empty.style.padding = '18px';
-    empty.textContent = 'مفيش محادثات لسه. ابدأ واحدة من فوق.';
+    empty.textContent = 'مفيش محادثات لسه. اختار حد من «أصحابك» تحت.';
     list.append(empty);
     return;
   }
