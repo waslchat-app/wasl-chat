@@ -628,3 +628,6 @@ input.settings-input {
 .avatar.sm { width: 34px; height: 34px; font-size: 13px; }
 .star-row { padding: 10px 0; border-bottom: 1px solid var(--line, #223); cursor: pointer; }
 .btn.danger { background: #b3261e; color: #fff; border-color: transparent; }
+
+.bubble.deleted { max-width: 78%; }
+.bubble.deleted .text { white-space: normal; word-break: break-word; }

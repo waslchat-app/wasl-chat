@@ -1722,11 +1722,14 @@ function paintDeleted(node, mine) {
   if (!node) return;
   const bubble = node.querySelector('.bubble');
   if (!bubble) return;
+  const meta = bubble.querySelector('.msg-meta');
+  if (meta) meta.querySelectorAll('.tick').forEach((t) => t.remove());
   bubble.innerHTML = '';
   bubble.classList.remove('cipher-note');
   bubble.classList.add('deleted');
   bubble.innerHTML = ICON('ban', 'ico sm');
   bubble.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+  if (meta) bubble.append(meta);
   node.dataset.deleted = '1';
 }
 
