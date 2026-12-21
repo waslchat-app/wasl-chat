@@ -1073,15 +1073,15 @@ async function distributeOwnKey(conv, gs, epoch) {
   const payloadBase = { t: 'senderkey', gid: conv.id, epoch, key: gs.own.key };
   for (const member of conv.members) {
     if (member.id === S.me.id) continue;
+    const convId = directConvId(S.me.id, member.id);
     try {
       const st = await ensureSession(member);
       if (!st) {
-        // No ratchet yet: seal this member's copy of the key so their group
-        // messages work even if they were offline when it was sent.
+        // No ratchet yet: seal this member's copy of the key to their identity
+        // key, so group messages work before any direct chat exists.
         await sendSealed({ id: convId }, member, payloadBase);
         continue;
       }
-      const convId = directConvId(S.me.id, member.id);
       const enc = await C.encryptMessage(st, convId, payloadBase);
       await saveSession(member.id, enc.state);
       const sig = await C.signMessage(S.identity.signPrivateKey, C.enc(aadString(convId, enc.header, enc.iv, enc.ct)));
