@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>سكينة شات — دردشة مشفّرة</title>
+<meta name="theme-color" content="#07070b" />
+<title>DARK — دردشة مشفّرة</title>
 <link rel="stylesheet" href="/styles.css" />
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔐</text></svg>" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230b0b12'/><text x='50' y='70' font-size='58' font-family='Arial' font-weight='bold' text-anchor='middle' fill='%237c5cff'>D</text></svg>" />
 </head>
 <body>
 
@@ -23,18 +24,27 @@
   <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3s5 4 5 8a5 5 0 0 1-10 0c0-1.5.7-2.8 1.5-3.8C9 9.5 10 10 10.5 11c.6-2 .8-5 1.5-8z"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-4 16-5-6z"/><path d="m11 14 9-10"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.6"/><path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+  <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 6 6v1"/></symbol>
+  <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2.5H4.5z"/><path d="M10 19.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="m11 11 9 9M17 17l2-2M14.5 14.5l2-2"/></symbol>
 </svg>
 
 <!-- ============ شاشة الدخول ============ -->
 <section id="auth" class="auth">
+  <div class="auth-glow" aria-hidden="true"></div>
   <div class="auth-card">
     <div class="brand">
-      <div class="brand-mark"><svg class="ico big"><use href="#i-lock"/></svg></div>
+      <div class="brand-mark">D</div>
       <div>
-        <h1>سكينة شات</h1>
+        <h1 class="wordmark">DARK</h1>
         <p class="muted">دردشة مشفّرة من الطرف للطرف</p>
       </div>
     </div>
+
+    <p class="notice" id="auth-notice" hidden></p>
 
     <div class="tabs" role="tablist">
       <button class="tab active" data-mode="login" role="tab">دخول</button>
@@ -43,12 +53,12 @@
 
     <form id="auth-form" autocomplete="on">
       <label class="field">
-        <span>اسم المستخدم</span>
-        <input id="username" name="username" type="text" dir="ltr" placeholder="saad" autocomplete="username" required />
+        <span>الإيميل</span>
+        <input id="email" name="email" type="email" dir="ltr" placeholder="you@example.com" autocomplete="email" required />
       </label>
       <label class="field" id="display-field" hidden>
         <span>الاسم الظاهر</span>
-        <input id="displayName" name="displayName" type="text" placeholder="سعد" autocomplete="name" />
+        <input id="displayName" name="displayName" type="text" placeholder="الاسم اللي هيشوفوه أصحابك" autocomplete="name" />
       </label>
       <label class="field">
         <span>كلمة المرور</span>
@@ -66,6 +76,11 @@
 <!-- ============ التطبيق ============ -->
 <div id="app" class="app" hidden>
   <aside class="sidebar">
+    <div class="brand-row">
+      <span class="wordmark small">DARK</span>
+      <span class="pill"><svg class="ico sm"><use href="#i-lock"/></svg> E2EE</span>
+    </div>
+
     <header class="sidebar-head">
       <div class="me">
         <div class="avatar" id="my-avatar">؟</div>
@@ -75,10 +90,19 @@
         </div>
       </div>
       <div class="head-actions">
+        <button class="icon-btn" id="btn-admin" title="لوحة المالك" hidden><svg class="ico"><use href="#i-sliders"/></svg></button>
         <button class="icon-btn" id="btn-identity" title="مفتاح الأمان"><svg class="ico"><use href="#i-shield"/></svg></button>
+        <button class="icon-btn" id="btn-profile" title="حسابي"><svg class="ico"><use href="#i-user"/></svg></button>
         <button class="icon-btn" id="btn-logout" title="خروج"><svg class="ico"><use href="#i-exit"/></svg></button>
       </div>
     </header>
+
+    <p class="notice app-notice" id="app-notice" hidden></p>
+
+    <div class="conv-search">
+      <svg class="ico sm"><use href="#i-search"/></svg>
+      <input id="conv-filter" type="search" placeholder="دوّر على محادثة…" />
+    </div>
 
     <div class="new-actions">
       <button class="btn ghost" id="btn-new-chat"><svg class="ico"><use href="#i-plus"/></svg> محادثة</button>
@@ -106,16 +130,31 @@
           </div>
         </div>
         <div class="head-actions">
+          <button class="icon-btn" id="btn-chat-search" title="بحث في الرسائل"><svg class="ico"><use href="#i-search"/></svg></button>
           <button class="icon-btn" id="btn-fingerprint" title="رقم الأمان"><svg class="ico"><use href="#i-hash"/></svg></button>
           <button class="icon-btn" id="btn-add-member" title="إضافة عضو" hidden><svg class="ico"><use href="#i-userplus"/></svg></button>
         </div>
       </header>
+
+      <div class="chat-search" id="chat-search" hidden>
+        <svg class="ico sm"><use href="#i-search"/></svg>
+        <input id="chat-search-input" type="search" placeholder="دوّر في رسايل المحادثة دي…" />
+        <span class="muted small" id="chat-search-count"></span>
+      </div>
 
       <div class="messages" id="messages"></div>
 
       <div class="typing" id="typing" hidden></div>
 
       <footer class="composer">
+        <div class="reply-bar" id="reply-bar" hidden>
+          <svg class="ico sm"><use href="#i-reply"/></svg>
+          <div class="reply-text">
+            <strong id="reply-name">—</strong>
+            <span id="reply-snippet" class="muted small"></span>
+          </div>
+          <button class="icon-btn" id="btn-reply-cancel" title="إلغاء">✕</button>
+        </div>
         <div class="composer-row">
           <button class="icon-btn" id="btn-attach" title="إرفاق ملف"><svg class="ico"><use href="#i-clip"/></svg></button>
           <input type="file" id="file-input" hidden />

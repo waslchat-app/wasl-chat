@@ -4,139 +4,151 @@
 //   postgres: any Postgres URL (Neon/Supabase free tiers), used when the host
 //             has no persistent disk — which is every free web host.
 //
-// Either way the schema stores only ciphertext plus routing metadata.
+// Either way the schema stores only ciphertext plus routing metadata. The
+// account tables (users/sessions/settings) hold account data, never message
+// content.
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+const USERS_TABLE = (bigint) => `
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT,
+      email TEXT,
+      display_name TEXT NOT NULL,
+      pw_hash TEXT NOT NULL,
+      pw_salt TEXT NOT NULL,
+      identity_pub TEXT NOT NULL,
+      sign_pub TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      banned INTEGER NOT NULL DEFAULT 0,
+      avatar_color TEXT,
+      created_at ${bigint} NOT NULL,
+      last_seen_at ${bigint} NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);
+`;
+
+const REST_TABLE = (bigint, blob) => `
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      created_at ${bigint} NOT NULL,
+      expires_at ${bigint} NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      name TEXT,
+      epoch INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT,
+      created_at ${bigint} NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS conversation_members (
+      conv_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      joined_at ${bigint} NOT NULL,
+      last_read_at ${bigint} NOT NULL DEFAULT 0,
+      PRIMARY KEY (conv_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      seq ${bigint} NOT NULL,
+      conv_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      header TEXT NOT NULL,
+      iv TEXT,
+      ct ${blob},
+      sig TEXT,
+      created_at ${bigint} NOT NULL,
+      expires_at ${bigint},
+      burned INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_id, seq);
+    CREATE TABLE IF NOT EXISTS receipts (
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      ts ${bigint} NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS files (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      conv_id TEXT,
+      size INTEGER NOT NULL,
+      sha256 TEXT,
+      data ${blob},
+      created_at ${bigint} NOT NULL,
+      expires_at ${bigint}
+    );
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS admin_log (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT,
+      action TEXT NOT NULL,
+      target TEXT,
+      detail TEXT,
+      created_at ${bigint} NOT NULL
+    );
+`;
+
 const SCHEMA = {
-  sqlite: `
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      username TEXT UNIQUE NOT NULL,
-      display_name TEXT NOT NULL,
-      pw_hash TEXT NOT NULL,
-      pw_salt TEXT NOT NULL,
-      identity_pub TEXT NOT NULL,
-      sign_pub TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS conversations (
-      id TEXT PRIMARY KEY,
-      type TEXT NOT NULL,
-      name TEXT,
-      epoch INTEGER NOT NULL DEFAULT 1,
-      created_by TEXT,
-      created_at INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS conversation_members (
-      conv_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      joined_at INTEGER NOT NULL,
-      last_read_at INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (conv_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS messages (
-      id TEXT PRIMARY KEY,
-      seq INTEGER NOT NULL,
-      conv_id TEXT NOT NULL,
-      sender_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      header TEXT NOT NULL,
-      iv TEXT,
-      ct BLOB,
-      sig TEXT,
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER,
-      burned INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_id, seq);
-    CREATE TABLE IF NOT EXISTS receipts (
-      message_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      ts INTEGER NOT NULL,
-      PRIMARY KEY (message_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS files (
-      id TEXT PRIMARY KEY,
-      owner_id TEXT NOT NULL,
-      conv_id TEXT,
-      size INTEGER NOT NULL,
-      sha256 TEXT,
-      data BLOB,
-      created_at INTEGER NOT NULL,
-      expires_at INTEGER
-    );
-  `,
-  postgres: `
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      username TEXT UNIQUE NOT NULL,
-      display_name TEXT NOT NULL,
-      pw_hash TEXT NOT NULL,
-      pw_salt TEXT NOT NULL,
-      identity_pub TEXT NOT NULL,
-      sign_pub TEXT NOT NULL,
-      created_at BIGINT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      created_at BIGINT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS conversations (
-      id TEXT PRIMARY KEY,
-      type TEXT NOT NULL,
-      name TEXT,
-      epoch INTEGER NOT NULL DEFAULT 1,
-      created_by TEXT,
-      created_at BIGINT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS conversation_members (
-      conv_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      joined_at BIGINT NOT NULL,
-      last_read_at BIGINT NOT NULL DEFAULT 0,
-      PRIMARY KEY (conv_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS messages (
-      id TEXT PRIMARY KEY,
-      seq BIGINT NOT NULL,
-      conv_id TEXT NOT NULL,
-      sender_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      header TEXT NOT NULL,
-      iv TEXT,
-      ct BYTEA,
-      sig TEXT,
-      created_at BIGINT NOT NULL,
-      expires_at BIGINT,
-      burned INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_id, seq);
-    CREATE TABLE IF NOT EXISTS receipts (
-      message_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      ts BIGINT NOT NULL,
-      PRIMARY KEY (message_id, user_id)
-    );
-    CREATE TABLE IF NOT EXISTS files (
-      id TEXT PRIMARY KEY,
-      owner_id TEXT NOT NULL,
-      conv_id TEXT,
-      size INTEGER NOT NULL,
-      sha256 TEXT,
-      data BYTEA,
-      created_at BIGINT NOT NULL,
-      expires_at BIGINT
-    );
-  `,
+  sqlite: USERS_TABLE('BIGINT') + REST_TABLE('BIGINT', 'BLOB'),
+  postgres: USERS_TABLE('BIGINT') + REST_TABLE('BIGINT', 'BYTEA'),
 };
+
+/* ------------------------------------------------------------------ */
+/* migrations for databases created by the first version of the app    */
+/* ------------------------------------------------------------------ */
+
+const NEW_USER_COLUMNS = [
+  ['email', 'TEXT'],
+  ['role', "TEXT NOT NULL DEFAULT 'user'"],
+  ['banned', 'INTEGER NOT NULL DEFAULT 0'],
+  ['avatar_color', 'TEXT'],
+  ['last_seen_at', 'BIGINT NOT NULL DEFAULT 0'],
+];
+
+async function migrateSqlite(driver) {
+  const cols = async (table) => {
+    try {
+      const rows = await driver.prepare(`PRAGMA table_info(${table})`).all();
+      return rows.map((r) => r.name);
+    } catch {
+      return [];
+    }
+  };
+  const have = await cols('users');
+  for (const [name, type] of NEW_USER_COLUMNS) {
+    if (!have.includes(name)) await driver.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
+  }
+  if (!(await cols('sessions')).includes('expires_at')) {
+    await driver.exec('ALTER TABLE sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0');
+  }
+  await driver.exec(
+    "UPDATE users SET email = lower(coalesce(username, 'user-' || id)) || '@legacy.local' WHERE email IS NULL",
+  );
+  await driver.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)');
+}
+
+async function migratePostgres(driver) {
+  await driver.exec(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS banned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_color TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE users ALTER COLUMN username DROP NOT NULL;
+    ALTER TABLE sessions ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0;
+    UPDATE users SET email = lower(coalesce(username, 'user-' || id)) || '@legacy.local' WHERE email IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);
+  `);
+}
 
 /* ------------------------------------------------------------------ */
 /* sqlite driver (node:sqlite, built into Node 22)                     */
@@ -218,6 +230,8 @@ export async function openDatabase({ dataDir, databaseUrl, injectedDriver } = {}
     driver = sqliteDriver(path.join(dir, 'chat.db'));
   }
   await driver.exec(SCHEMA[driver.kind]);
+  if (driver.kind === 'sqlite') await migrateSqlite(driver);
+  else await migratePostgres(driver);
   return driver;
 }
 

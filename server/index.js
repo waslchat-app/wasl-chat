@@ -26,6 +26,91 @@ const id = (prefix) => prefix + '_' + crypto.randomBytes(12).toString('hex');
 const token = () => crypto.randomBytes(32).toString('hex');
 const b64 = (buf) => (buf ? Buffer.from(buf).toString('base64') : null);
 
+const APP_NAME = 'DARK';
+const APP_VERSION = 'dark-1.0.0';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;   // a session lasts 30 days
+const SESSION_REFRESH_MS = 24 * 60 * 60 * 1000;    // then it slides forward on use
+const OWNER_NAME = 'admin1';                        // the display name that claims ownership
+
+/* ------------------------------------------------------------------ */
+/* small validation + rate limiting helpers                            */
+/* ------------------------------------------------------------------ */
+
+const EMAIL_RX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const isEmail = (v) => typeof v === 'string' && v.length <= 254 && EMAIL_RX.test(v);
+const normEmail = (v) => String(v || '').trim().toLowerCase();
+const normName = (v) => String(v || '').trim().replace(/\s+/g, ' ');
+
+// One bucket per (route, ip). Small in-memory limiter: the free instance runs a
+// single process, so memory is the right place for it and it costs nothing.
+const buckets = new Map();
+function rateLimit(key, limit, windowMs) {
+  const t = Date.now();
+  let b = buckets.get(key);
+  if (!b || b.reset <= t) { b = { n: 0, reset: t + windowMs }; buckets.set(key, b); }
+  b.n += 1;
+  return { ok: b.n <= limit, retryAfter: Math.max(1, Math.ceil((b.reset - t) / 1000)) };
+}
+setInterval(() => {
+  const t = Date.now();
+  for (const [k, b] of buckets) if (b.reset <= t) buckets.delete(k);
+}, 60000).unref();
+
+function clientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket.remoteAddress || 'unknown';
+}
+
+/* ------------------------------------------------------------------ */
+/* app settings + owner claim (stored, never hard-coded)               */
+/* ------------------------------------------------------------------ */
+
+const SETTING_DEFAULTS = {
+  registration_open: '1',
+  announcement: '',
+  max_file_mb: '8',
+};
+
+async function getSettings() {
+  const rows = await db.prepare('SELECT key, value FROM app_settings').all();
+  const out = { ...SETTING_DEFAULTS };
+  for (const r of rows) if (r.key in SETTING_DEFAULTS) out[r.key] = r.value;
+  return {
+    registrationOpen: out.registration_open === '1',
+    announcement: out.announcement || '',
+    maxFileMb: Math.max(1, Math.min(25, Number(out.max_file_mb) || 8)),
+  };
+}
+
+async function setSetting(key, value) {
+  const row = await db.prepare('SELECT key FROM app_settings WHERE key = ?').get(key);
+  if (row) await db.prepare('UPDATE app_settings SET value = ? WHERE key = ?').run(String(value), key);
+  else await db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run(key, String(value));
+}
+
+/** The owner slot is claimed once, atomically, and never released. */
+async function ownerId() {
+  const row = await db.prepare('SELECT value FROM app_settings WHERE key = ?').get('owner_id');
+  return row && row.value ? row.value : null;
+}
+
+async function claimOwnerSlot(uid) {
+  // INSERT .. ON CONFLICT DO NOTHING makes this safe under a race: exactly one
+  // caller gets its row written, every other caller reads someone else's id.
+  await db
+    .prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT DO NOTHING')
+    .run('owner_id', uid);
+  return (await ownerId()) === uid;
+}
+
+async function logAdmin(actorId, action, target, detail) {
+  await db
+    .prepare('INSERT INTO admin_log (id, actor_id, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(id('al'), actorId, action, target || null, detail ? JSON.stringify(detail) : null, now());
+}
+
+const isOnline = (uid) => streams.has(uid);
+
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString('hex');
 }
@@ -89,12 +174,31 @@ async function pushConv(convId, event, exceptUserId) {
 /* ------------------------------------------------------------------ */
 
 function publicUser(row) {
+  // Self view: includes the account email. Never sent to other members.
   return {
     id: row.id,
-    username: row.username,
+    email: row.email || null,
     displayName: row.display_name,
     identityPub: row.identity_pub,
     signPub: row.sign_pub,
+    role: row.role || 'user',
+    avatarColor: row.avatar_color || null,
+    createdAt: Number(row.created_at),
+    lastSeenAt: Number(row.last_seen_at || 0),
+    online: isOnline(row.id),
+  };
+}
+
+function directoryUser(row) {
+  // What everyone else may see: no email, no role, no account state.
+  return {
+    id: row.id,
+    displayName: row.display_name,
+    identityPub: row.identity_pub,
+    signPub: row.sign_pub,
+    avatarColor: row.avatar_color || null,
+    lastSeenAt: Number(row.last_seen_at || 0),
+    online: isOnline(row.id),
   };
 }
 
@@ -118,7 +222,7 @@ async function conversationView(convId, viewerId) {
   if (!conv) return null;
   const members = await db
     .prepare(
-      `SELECT u.id, u.username, u.display_name, u.identity_pub, u.sign_pub, m.last_read_at
+      `SELECT u.id, u.email, u.display_name, u.identity_pub, u.sign_pub, u.avatar_color, u.last_seen_at, m.last_read_at
          FROM conversation_members m JOIN users u ON u.id = m.user_id
         WHERE m.conv_id = ?`,
     )
@@ -138,10 +242,12 @@ async function conversationView(convId, viewerId) {
     createdAt: Number(conv.created_at),
     members: members.map((m) => ({
       id: m.id,
-      username: m.username,
       displayName: m.display_name,
       identityPub: m.identity_pub,
       signPub: m.sign_pub,
+      avatarColor: m.avatar_color || null,
+      lastSeenAt: Number(m.last_seen_at || 0),
+      online: isOnline(m.id),
     })),
     lastMessageAt: last ? Number(last.created_at) : Number(conv.created_at),
     unread: Number(unread.n),
@@ -160,12 +266,39 @@ async function authUser(req, url) {
   if (!t) return null;
   const session = await db.prepare('SELECT * FROM sessions WHERE token = ?').get(t);
   if (!session) return null;
-  return (await db.prepare('SELECT * FROM users WHERE id = ?').get(session.user_id)) || null;
+  const exp = Number(session.expires_at || 0);
+  if (exp && exp <= now()) {
+    await db.prepare('DELETE FROM sessions WHERE token = ?').run(t);
+    return null;
+  }
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(session.user_id);
+  if (!user) return null;
+  if (Number(user.banned || 0) === 1) {
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+    return { ...user, _banned: true };
+  }
+  // Presence and the sliding session are written at most once a minute per
+  // user, so a chatty client does not turn every poll into a database write.
+  if (now() - Number(user.last_seen_at || 0) > 60000) {
+    await db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now(), user.id);
+  }
+  if (!exp || exp - now() < SESSION_TTL_MS - SESSION_REFRESH_MS) {
+    await db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(now() + SESSION_TTL_MS, t);
+  }
+  return user;
 }
 
 async function requireUser(req, res, url) {
   const user = await authUser(req, url);
   if (!user) { json(res, 401, { error: 'unauthorized' }); return null; }
+  if (user._banned) { json(res, 403, { error: 'الحساب موقوف' }); return null; }
+  return user;
+}
+
+async function requireOwner(req, res, url) {
+  const user = await requireUser(req, res, url);
+  if (!user) return null;
+  if ((user.role || 'user') !== 'owner') { json(res, 403, { error: 'ده للمالك بس' }); return null; }
   return user;
 }
 
@@ -212,44 +345,142 @@ function route(method, pattern, handler) {
 }
 
 route('POST', '/api/register', async (req, res) => {
+  const rl = rateLimit('reg:' + clientIp(req), 20, 60 * 60 * 1000);
+  if (!rl.ok) {
+    res.setHeader('retry-after', String(rl.retryAfter));
+    return json(res, 429, { error: 'محاولات كتير من الشبكة دي، جرب بعد شوية' });
+  }
+  const settings = await getSettings();
+  if (!settings.registrationOpen) return json(res, 403, { error: 'التسجيل مقفول حاليًا' });
   const body = await readJson(req);
-  const username = String(body.username || '').trim().toLowerCase();
-  const displayName = String(body.displayName || username).trim();
+  const email = normEmail(body.email);
+  const displayName = normName(body.displayName);
   const password = String(body.password || '');
-  if (!/^[a-z0-9_.-]{3,32}$/.test(username)) return json(res, 400, { error: 'اسم المستخدم غير صالح (3-32 حرف لاتيني أو رقم)' });
+  if (!isEmail(email)) return json(res, 400, { error: 'اكتب إيميل صحيح' });
+  if (displayName.length < 2 || displayName.length > 40) return json(res, 400, { error: 'الاسم الظاهر لازم يكون من 2 لـ 40 حرف' });
   if (password.length < 6) return json(res, 400, { error: 'كلمة المرور قصيرة (6 أحرف على الأقل)' });
   if (!body.identityPub || !body.signPub) return json(res, 400, { error: 'مفاتيح التشفير مطلوبة' });
-  if (await db.prepare('SELECT id FROM users WHERE username = ?').get(username)) {
-    return json(res, 409, { error: 'اسم المستخدم محجوز' });
+  if (await db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+    return json(res, 409, { error: 'الإيميل ده مسجل قبل كده' });
+  }
+
+  // The owner slot: the display name admin1 claims it, once, ever. The name is
+  // reserved afterwards so nobody can register or rename themselves into it.
+  const wantsOwner = displayName.toLowerCase() === OWNER_NAME;
+  if (wantsOwner && (await ownerId())) return json(res, 409, { error: 'الاسم admin1 محجوز' });
+
+  const uid = id('u');
+  let owner = false;
+  if (wantsOwner) {
+    owner = await claimOwnerSlot(uid);
+    if (!owner) return json(res, 409, { error: 'الاسم admin1 محجوز' });
   }
   const salt = crypto.randomBytes(16).toString('hex');
-  const uid = id('u');
-  await db.prepare(
-    `INSERT INTO users (id, username, display_name, pw_hash, pw_salt, identity_pub, sign_pub, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(uid, username, displayName, hashPassword(password, salt), salt, body.identityPub, body.signPub, now());
+  try {
+    await db.prepare(
+      `INSERT INTO users (id, username, email, display_name, pw_hash, pw_salt, identity_pub, sign_pub, role, banned, created_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+    ).run(
+      uid, email, email, displayName, hashPassword(password, salt), salt,
+      body.identityPub, body.signPub, owner ? 'owner' : 'user', now(), now(),
+    );
+  } catch (e) {
+    if (owner) await db.prepare('DELETE FROM app_settings WHERE key = ? AND value = ?').run('owner_id', uid);
+    throw e;
+  }
   const t = token();
-  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(t, uid, now());
+  await db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(t, uid, now(), now() + SESSION_TTL_MS);
   const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(uid);
-  json(res, 200, { token: t, user: publicUser(user) });
+  json(res, 200, { token: t, user: publicUser(user), owner });
 });
 
 route('POST', '/api/login', async (req, res) => {
-  const body = await readJson(req);
-  const username = String(body.username || '').trim().toLowerCase();
-  const row = await db.prepare('SELECT * FROM users WHERE username = ?').get(username);
-  if (!row || hashPassword(String(body.password || ''), row.pw_salt) !== row.pw_hash) {
-    return json(res, 401, { error: 'اسم المستخدم أو كلمة المرور غلط' });
+  const ip = clientIp(req);
+  const rl = rateLimit('login:' + ip, 30, 10 * 60 * 1000);
+  if (!rl.ok) {
+    res.setHeader('retry-after', String(rl.retryAfter));
+    return json(res, 429, { error: 'محاولات دخول كتير، استنى شوية وجرب تاني' });
   }
+  const body = await readJson(req);
+  const email = normEmail(body.email);
+  const rlEmail = rateLimit('loginid:' + email, 10, 10 * 60 * 1000);
+  if (!rlEmail.ok) return json(res, 429, { error: 'محاولات كتير على الإيميل ده، جرب بعد شوية' });
+  const row = email ? await db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
+  if (!row || hashPassword(String(body.password || ''), row.pw_salt) !== row.pw_hash) {
+    return json(res, 401, { error: 'الإيميل أو كلمة المرور غلط' });
+  }
+  if (Number(row.banned || 0) === 1) return json(res, 403, { error: 'الحساب ده موقوف' });
   const t = token();
-  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(t, row.id, now());
+  await db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(t, row.id, now(), now() + SESSION_TTL_MS);
+  await db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now(), row.id);
   json(res, 200, { token: t, user: publicUser(row) });
+});
+
+route('POST', '/api/logout', async (req, res, url) => {
+  const header = req.headers.authorization;
+  const t = header && header.startsWith('Bearer ') ? header.slice(7) : url.searchParams.get('token');
+  if (t) await db.prepare('DELETE FROM sessions WHERE token = ?').run(t);
+  json(res, 200, { ok: true });
+});
+
+route('GET', '/api/config', async (req, res) => {
+  const s = await getSettings();
+  const claimed = await ownerId();
+  json(res, 200, {
+    appName: APP_NAME,
+    registrationOpen: s.registrationOpen,
+    announcement: s.announcement,
+    maxFileMb: s.maxFileMb,
+    ownerClaimed: !!claimed,
+    maxUsers: 0,
+  });
 });
 
 route('GET', '/api/me', async (req, res, url) => {
   const user = await requireUser(req, res, url);
   if (!user) return;
-  json(res, 200, { user: publicUser(user) });
+  json(res, 200, { user: publicUser(user), config: await getSettings(), appName: APP_NAME });
+});
+
+route('POST', '/api/me/profile', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const body = await readJson(req);
+  const displayName = normName(body.displayName);
+  if (displayName.length < 2 || displayName.length > 40) {
+    return json(res, 400, { error: 'الاسم الظاهر لازم يكون من 2 لـ 40 حرف' });
+  }
+  // admin1 stays reserved for the one owner account.
+  if (displayName.toLowerCase() === OWNER_NAME && (user.role || 'user') !== 'owner') {
+    return json(res, 403, { error: 'الاسم admin1 محجوز' });
+  }
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(body.avatarColor || '')) ? String(body.avatarColor) : null;
+  await db.prepare('UPDATE users SET display_name = ?, avatar_color = ? WHERE id = ?')
+    .run(displayName, color, user.id);
+  const fresh = await db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+  json(res, 200, { user: publicUser(fresh) });
+});
+
+route('POST', '/api/me/password', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const body = await readJson(req);
+  if (hashPassword(String(body.currentPassword || ''), user.pw_salt) !== user.pw_hash) {
+    return json(res, 401, { error: 'كلمة المرور الحالية غلط' });
+  }
+  const next = String(body.newPassword || '');
+  if (next.length < 6) return json(res, 400, { error: 'كلمة المرور الجديدة قصيرة (6 أحرف على الأقل)' });
+  const salt = crypto.randomBytes(16).toString('hex');
+  await db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?')
+    .run(hashPassword(next, salt), salt, user.id);
+  // Keep the current device signed in, drop every other session.
+  const header = req.headers.authorization;
+  const keep = header && header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (keep) await db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(user.id, keep);
+  else await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+  json(res, 200, { ok: true });
 });
 
 route('POST', '/api/identity', async (req, res, url) => {
@@ -263,14 +494,21 @@ route('POST', '/api/identity', async (req, res, url) => {
 
 route('GET', '/api/health', async (req, res) => {
   const row = await db.prepare('SELECT COUNT(*) AS users FROM users').get();
-  json(res, 200, { ok: true, users: Number(row.users), storage: db.kind, uptime: Math.round(process.uptime()) });
+  json(res, 200, {
+    ok: true,
+    app: APP_NAME,
+    version: APP_VERSION,
+    users: Number(row.users),
+    storage: db.kind,
+    uptime: Math.round(process.uptime()),
+  });
 });
 
 route('GET', '/api/users', async (req, res, url) => {
   const user = await requireUser(req, res, url);
   if (!user) return;
   const rows = await db.prepare('SELECT * FROM users WHERE id != ? ORDER BY display_name').all(user.id);
-  json(res, 200, { users: rows.map(publicUser) });
+  json(res, 200, { users: rows.map(directoryUser) });
 });
 
 route('GET', '/api/conversations', async (req, res, url) => {
@@ -429,7 +667,10 @@ route('POST', '/api/files', async (req, res, url) => {
   if (convId && !(await convMembers(convId)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
   const bytes = await readBody(req);
   if (!bytes.length) return json(res, 400, { error: 'ملف فارغ' });
-  if (bytes.length > 8 * 1024 * 1024) return json(res, 413, { error: 'الحد الأقصى للملف 8 ميجا' });
+  const settings = await getSettings();
+  if (bytes.length > settings.maxFileMb * 1024 * 1024) {
+    return json(res, 413, { error: `الحد الأقصى للملف ${settings.maxFileMb} ميجا` });
+  }
   const fid = id('f');
   const ttl = Number(url.searchParams.get('ttlMs') || 0);
   // Ciphertext only — the key travels inside the encrypted message, never here.
@@ -473,11 +714,140 @@ route('GET', '/api/events', async (req, res, url) => {
   res.write(': connected\n\n');
   if (!streams.has(user.id)) streams.set(user.id, new Set());
   streams.get(user.id).add(res);
+  db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now(), user.id).catch(() => {});
   const keepAlive = setInterval(() => res.write(': ping\n\n'), 20000);
   req.on('close', () => {
     clearInterval(keepAlive);
     const set = streams.get(user.id);
     if (set) { set.delete(res); if (!set.size) streams.delete(user.id); }
+    db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now(), user.id).catch(() => {});
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* owner control panel — accounts and settings, never message content  */
+/* ------------------------------------------------------------------ */
+
+const count = async (sql, ...p) => Number((await db.prepare(sql).get(...p)).n || 0);
+
+route('GET', '/api/admin/overview', async (req, res, url) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const dayAgo = now() - 24 * 60 * 60 * 1000;
+  json(res, 200, {
+    appName: APP_NAME,
+    storage: db.kind,
+    uptime: Math.round(process.uptime()),
+    users: await count('SELECT COUNT(*) AS n FROM users'),
+    banned: await count('SELECT COUNT(*) AS n FROM users WHERE banned = 1'),
+    newToday: await count('SELECT COUNT(*) AS n FROM users WHERE created_at >= ?', dayAgo),
+    activeToday: await count('SELECT COUNT(*) AS n FROM users WHERE last_seen_at >= ?', dayAgo),
+    online: streams.size,
+    messages: await count('SELECT COUNT(*) AS n FROM messages'),
+    conversations: await count('SELECT COUNT(*) AS n FROM conversations'),
+    groups: await count("SELECT COUNT(*) AS n FROM conversations WHERE type = 'group'"),
+    files: await count('SELECT COUNT(*) AS n FROM files'),
+    fileBytes: await count('SELECT COALESCE(SUM(size), 0) AS n FROM files'),
+    ownerEmail: owner.email,
+    settings: await getSettings(),
+  });
+});
+
+route('GET', '/api/admin/users', async (req, res, url) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+  const rows = await db.prepare('SELECT * FROM users ORDER BY created_at DESC LIMIT 200').all();
+  const out = [];
+  for (const r of rows) {
+    if (q && !`${r.email || ''} ${r.display_name || ''}`.toLowerCase().includes(q)) continue;
+    out.push({
+      id: r.id,
+      email: r.email,
+      displayName: r.display_name,
+      role: r.role || 'user',
+      banned: Number(r.banned || 0) === 1,
+      online: isOnline(r.id),
+      createdAt: Number(r.created_at),
+      lastSeenAt: Number(r.last_seen_at || 0),
+      messages: await count('SELECT COUNT(*) AS n FROM messages WHERE sender_id = ?', r.id),
+      conversations: await count('SELECT COUNT(*) AS n FROM conversation_members WHERE user_id = ?', r.id),
+      sessions: await count('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', r.id),
+    });
+  }
+  json(res, 200, { users: out });
+});
+
+route('POST', '/api/admin/users/:userId/ban', async (req, res, url, params) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(params.userId);
+  if (!target) return json(res, 404, { error: 'مفيش مستخدم بالمعرف ده' });
+  if ((target.role || 'user') === 'owner') return json(res, 403, { error: 'حساب المالك مش بيتوقف' });
+  const body = await readJson(req);
+  const banned = body.banned === false ? 0 : 1;
+  await db.prepare('UPDATE users SET banned = ? WHERE id = ?').run(banned, target.id);
+  if (banned) await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+  await logAdmin(owner.id, banned ? 'ban' : 'unban', target.id, { email: target.email });
+  json(res, 200, { ok: true, banned: !!banned });
+});
+
+route('POST', '/api/admin/users/:userId/logout', async (req, res, url, params) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(params.userId);
+  if (!target) return json(res, 404, { error: 'مفيش مستخدم بالمعرف ده' });
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+  await logAdmin(owner.id, 'force-logout', target.id, { email: target.email });
+  json(res, 200, { ok: true });
+});
+
+route('DELETE', '/api/admin/users/:userId', async (req, res, url, params) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(params.userId);
+  if (!target) return json(res, 404, { error: 'مفيش مستخدم بالمعرف ده' });
+  if (target.id === owner.id) return json(res, 403, { error: 'مش ممكن تحذف حسابك' });
+  if ((target.role || 'user') === 'owner') return json(res, 403, { error: 'حساب المالك مش بيتحذف' });
+  await db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
+  await db.prepare('DELETE FROM conversation_members WHERE user_id = ?').run(target.id);
+  await db.prepare('DELETE FROM users WHERE id = ?').run(target.id);
+  await logAdmin(owner.id, 'delete-user', target.id, { email: target.email });
+  json(res, 200, { ok: true });
+});
+
+route('POST', '/api/admin/settings', async (req, res, url) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const body = await readJson(req);
+  if (typeof body.registrationOpen === 'boolean') {
+    await setSetting('registration_open', body.registrationOpen ? '1' : '0');
+  }
+  if (typeof body.announcement === 'string') {
+    await setSetting('announcement', body.announcement.slice(0, 500));
+  }
+  if (body.maxFileMb !== undefined) {
+    const mb = Math.max(1, Math.min(25, Number(body.maxFileMb) || 8));
+    await setSetting('max_file_mb', String(mb));
+  }
+  await logAdmin(owner.id, 'settings', null, {
+    registrationOpen: body.registrationOpen,
+    announcement: typeof body.announcement === 'string' ? body.announcement.slice(0, 80) : undefined,
+    maxFileMb: body.maxFileMb,
+  });
+  json(res, 200, { ok: true, settings: await getSettings() });
+});
+
+route('GET', '/api/admin/log', async (req, res, url) => {
+  const owner = await requireOwner(req, res, url);
+  if (!owner) return;
+  const rows = await db.prepare('SELECT * FROM admin_log ORDER BY created_at DESC LIMIT 60').all();
+  json(res, 200, {
+    log: rows.map((r) => ({
+      id: r.id, action: r.action, target: r.target,
+      detail: r.detail ? JSON.parse(r.detail) : null,
+      createdAt: Number(r.created_at),
+    })),
   });
 });
 

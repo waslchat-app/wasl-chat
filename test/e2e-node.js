@@ -58,21 +58,31 @@ class Client {
     return ct.includes('json') ? res.json() : res;
   }
 
-  async register(username, displayName) {
+  async register(emailOrHandle, displayName) {
     this.identity = await C.generateIdentity();
+    const email = String(emailOrHandle).includes('@') ? emailOrHandle : `${emailOrHandle}@test.local`;
     const res = await this.api('/api/register', {
       method: 'POST',
       body: {
-        username,
+        email,
         password: 'test-password-123',
         displayName,
         identityPub: this.identity.dhPub,
         signPub: this.identity.signPub,
       },
     });
+    this.email = email;
     this.token = res.token;
     this.me = res.user;
+    this.owner = !!res.owner;
     return this;
+  }
+
+  async login(email, password) {
+    const res = await this.api('/api/login', { method: 'POST', body: { email, password } });
+    this.token = res.token;
+    this.me = res.user;
+    return res;
   }
 
   async users() { return (await this.api('/api/users')).users; }
@@ -260,7 +270,7 @@ async function pair(a, b) {
 
 async function main() {
   const tag = crypto.randomBytes(3).toString('hex');
-  console.log('\n=== سكينة شات — اختبار الطرف للطرف ===\n');
+  console.log('\n=== DARK — اختبار الطرف للطرف ===\n');
 
   const saad = await new Client('سعد').register('saad_' + tag, 'سعد');
   const nour = await new Client('نور').register('nour_' + tag, 'نور');
@@ -382,6 +392,57 @@ async function main() {
   await sleep(9000); // the sweeper ticks every 3s; give it a couple of chances
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
+
+  /* ---------- 12. المالك admin1 ولوحة التحكم ---------- */
+  const owner = await new Client('المالك').register(`owner_${tag}@test.local`, 'admin1');
+  check('أول حساب اسمه admin1 بقى مالك التطبيق', owner.owner === true && owner.me.role === 'owner', JSON.stringify(owner.me));
+
+  let secondRefused = '';
+  try {
+    await new Client('تاني').register(`owner2_${tag}@test.local`, 'ADMIN1');
+  } catch (e) { secondRefused = e.message; }
+  check('تاني حد يكتب admin1 بيترفض (الاسم اتحجز)', /admin1|409/.test(secondRefused), secondRefused);
+
+  let renameRefused = false;
+  try { await nour.api('/api/me/profile', { method: 'POST', body: { displayName: 'admin1' } }); } catch { renameRefused = true; }
+  check('تغيير الاسم الظاهر لـ admin1 مرفوض', renameRefused);
+
+  let forbidden = false;
+  try { await nour.api('/api/admin/overview'); } catch (e) { forbidden = /403/.test(e.message); }
+  check('عضو عادي مش قادر يفتح لوحة المالك', forbidden);
+
+  const overview = await owner.api('/api/admin/overview');
+  check('لوحة المالك بتقرأ أرقام التطبيق', overview.users >= 5 && overview.messages > 0, JSON.stringify({ users: overview.users, messages: overview.messages }));
+  check('اللوحة مش بتعرض محتوى رسايل', !JSON.stringify(overview).includes(secretText));
+
+  await owner.api(`/api/admin/users/${karim.me.id}/ban`, { method: 'POST', body: { banned: true } });
+  let bannedLogin = false;
+  try { await new Client('x').login(karim.email, 'test-password-123'); } catch (e) { bannedLogin = /403/.test(e.message); }
+  check('حساب موقوف مش بيقدر يدخل', bannedLogin);
+  let bannedApi = false;
+  try { await karim.api('/api/conversations'); } catch (e) { bannedApi = /401|403/.test(e.message); }
+  check('جلسات الحساب الموقوف اتقفلت', bannedApi);
+  await owner.api(`/api/admin/users/${karim.me.id}/ban`, { method: 'POST', body: { banned: false } });
+  const karimBack = await new Client('كريم').login(karim.email, 'test-password-123');
+  check('فك الإيقاف بيرجّع الدخول', !!karimBack.token);
+
+  const saved = await owner.api('/api/admin/settings', { method: 'POST', body: { announcement: 'نسخة تجريبية للأصحاب', maxFileMb: 5 } });
+  check('إعدادات التطبيق بتتحفظ', saved.settings.announcement === 'نسخة تجريبية للأصحاب' && saved.settings.maxFileMb === 5, JSON.stringify(saved.settings));
+  const cfg = await fetch(BASE + '/api/config').then((r) => r.json());
+  check('الإعلان بيوصل لشاشة الدخول', cfg.announcement === 'نسخة تجريبية للأصحاب');
+
+  await owner.api('/api/admin/settings', { method: 'POST', body: { registrationOpen: false } });
+  let closed = false;
+  try { await new Client('مقفول').register(`closed_${tag}@test.local`, 'مقفول'); } catch (e) { closed = /403/.test(e.message); }
+  check('قفل التسجيل بيمنع حسابات جديدة', closed);
+  await owner.api('/api/admin/settings', { method: 'POST', body: { registrationOpen: true, announcement: '' } });
+
+  let selfBan = false;
+  try { await owner.api(`/api/admin/users/${owner.me.id}/ban`, { method: 'POST', body: { banned: true } }); } catch (e) { selfBan = /403/.test(e.message); }
+  check('المالك مش ممكن يوقف نفسه', selfBan);
+
+  const adminLog = await owner.api('/api/admin/log');
+  check('عمليات المالك بتتسجل في السجل', adminLog.log.length >= 4, String(adminLog.log.length));
 
   /* ---------- 11. database inspection ---------- */
   console.log('\n=== اللي السيرفر خزّنه فعلاً في قاعدة البيانات ===\n');
