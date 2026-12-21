@@ -511,7 +511,7 @@ input.settings-input {
   .app:not(.show-list) .sidebar { display: none; }
   .app:not(.show-list) .bottom-nav { display: none; }
   .chat-head .back { display: grid; }
-  .msg { max-width: 86%; }
-  .messages { padding: 10px 10px 6px; }
+  .msg { max-width: 80%; }
+  .messages { padding: 10px 14px 8px; }
   .toasts { inset-block-end: 76px; }
 }
