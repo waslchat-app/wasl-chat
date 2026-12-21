@@ -85,6 +85,29 @@ const REST_TABLE = (bigint, blob) => `
       wallpaper TEXT,
       PRIMARY KEY (conv_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS statuses (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      bg TEXT,
+      created_at ${bigint} NOT NULL,
+      expires_at ${bigint} NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS status_items (
+      status_id TEXT NOT NULL,
+      recipient_id TEXT NOT NULL,
+      header TEXT NOT NULL,
+      iv TEXT,
+      ct ${blob},
+      sig TEXT,
+      PRIMARY KEY (status_id, recipient_id)
+    );
+    CREATE TABLE IF NOT EXISTS status_views (
+      status_id TEXT NOT NULL,
+      viewer_id TEXT NOT NULL,
+      ts ${bigint} NOT NULL,
+      PRIMARY KEY (status_id, viewer_id)
+    );
     CREATE TABLE IF NOT EXISTS broadcast_lists (
       id TEXT PRIMARY KEY,
       owner_id TEXT NOT NULL,

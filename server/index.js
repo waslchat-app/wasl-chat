@@ -688,6 +688,112 @@ route('POST', '/api/groups/:convId/members', async (req, res, url, params) => {
   json(res, 200, { conversation: await conversationView(conv.id, user.id), epoch: Number(updated.epoch) });
 });
 
+/* ---- الحالات (24 ساعة) ---- */
+// Each status is sealed by the author for every other account, so the server
+// stores one opaque copy per viewer and can never read the content.
+route('POST', '/api/statuses', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const body = await readJson(req);
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) return json(res, 400, { error: 'مفيش محتوى' });
+  const kind = String(body.kind || 'text');
+  const ttl = Math.min(Math.max(Number(body.ttlMs) || 24 * 3600 * 1000, 60000), 24 * 3600 * 1000);
+  const sid = id('st');
+  const createdAt = now();
+  await db.prepare('INSERT INTO statuses (id, user_id, kind, bg, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(sid, user.id, kind, body.bg ? String(body.bg).slice(0, 20) : null, createdAt, createdAt + ttl);
+  const ins = db.prepare(
+    'INSERT INTO status_items (status_id, recipient_id, header, iv, ct, sig) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+  );
+  for (const it of items) {
+    const rid = String(it.userId || '');
+    if (!rid || rid === user.id) continue;
+    const target = await db.prepare('SELECT id FROM users WHERE id = ?').get(rid);
+    if (!target) continue;
+    await ins.run(sid, rid, JSON.stringify(it.header || {}), it.iv || null, it.ct ? Buffer.from(it.ct, 'base64') : null, it.sig || null);
+    push(rid, { type: 'status', userId: user.id });
+  }
+  json(res, 200, { id: sid, createdAt, expiresAt: createdAt + ttl });
+});
+
+route('GET', '/api/statuses', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const t = now();
+  await db.prepare('DELETE FROM statuses WHERE expires_at <= ?').run(t);
+  await db.prepare('DELETE FROM status_items WHERE status_id NOT IN (SELECT id FROM statuses)').run();
+  const mine = await db.prepare('SELECT * FROM statuses WHERE user_id = ? AND expires_at > ? ORDER BY created_at').all(user.id, t);
+  const others = await db
+    .prepare(
+      `SELECT s.*, i.header, i.iv, i.ct, i.sig,
+              (SELECT COUNT(*) FROM status_views v WHERE v.status_id = s.id AND v.viewer_id = ?) AS seen
+         FROM statuses s JOIN status_items i ON i.status_id = s.id
+        WHERE i.recipient_id = ? AND s.expires_at > ? AND s.user_id != ?
+        ORDER BY s.user_id, s.created_at`,
+    )
+    .all(user.id, user.id, t, user.id);
+  const mineViews = [];
+  for (const m of mine) {
+    const views = await db.prepare('SELECT viewer_id, ts FROM status_views WHERE status_id = ? ORDER BY ts').all(m.id);
+    mineViews.push({ id: m.id, views: views.map((v) => ({ userId: v.viewer_id, ts: Number(v.ts) })) });
+  }
+  const authors = {};
+  for (const row of others) {
+    if (!authors[row.user_id]) {
+      const u = await db.prepare('SELECT id, display_name, avatar_color FROM users WHERE id = ?').get(row.user_id);
+      authors[row.user_id] = {
+        id: row.user_id,
+        displayName: u ? u.display_name : 'مستخدم',
+        avatarColor: u ? u.avatar_color || null : null,
+        items: [],
+      };
+    }
+    authors[row.user_id].items.push({
+      id: row.id,
+      kind: row.kind,
+      bg: row.bg || null,
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      header: JSON.parse(row.header),
+      iv: row.iv,
+      ct: b64(row.ct),
+      sig: row.sig,
+      seen: Number(row.seen) > 0,
+    });
+  }
+  json(res, 200, {
+    mine: mine.map((m) => ({ id: m.id, kind: m.kind, bg: m.bg || null, createdAt: Number(m.created_at), expiresAt: Number(m.expires_at) })),
+    mineViews,
+    others: Object.values(authors),
+  });
+});
+
+route('POST', '/api/statuses/:statusId/view', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM statuses WHERE id = ?').get(params.statusId);
+  if (!row) return json(res, 404, { error: 'لا توجد حالة' });
+  const item = await db.prepare('SELECT status_id FROM status_items WHERE status_id = ? AND recipient_id = ?').get(row.id, user.id);
+  if (!item && row.user_id !== user.id) return json(res, 403, { error: 'مش من حقك' });
+  await db.prepare('INSERT INTO status_views (status_id, viewer_id, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+    .run(row.id, user.id, now());
+  push(row.user_id, { type: 'status-view', statusId: row.id, viewerId: user.id });
+  json(res, 200, { ok: true });
+});
+
+route('DELETE', '/api/statuses/:statusId', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM statuses WHERE id = ?').get(params.statusId);
+  if (!row) return json(res, 404, { error: 'لا توجد حالة' });
+  if (row.user_id !== user.id) return json(res, 403, { error: 'مش من حقك' });
+  await db.prepare('DELETE FROM status_items WHERE status_id = ?').run(row.id);
+  await db.prepare('DELETE FROM status_views WHERE status_id = ?').run(row.id);
+  await db.prepare('DELETE FROM statuses WHERE id = ?').run(row.id);
+  json(res, 200, { ok: true });
+});
+
 /* ---- قوائم البث ---- */
 async function broadcastView(row) {
   const members = await db.prepare('SELECT user_id FROM broadcast_members WHERE list_id = ?').all(row.id);
@@ -1224,6 +1330,12 @@ setInterval(async () => {
       await pushConv(row.conv_id, { type: 'burn', messageId: row.id, convId: row.conv_id }, null);
     }
     await db.prepare('DELETE FROM files WHERE expires_at IS NOT NULL AND expires_at <= ?').run(t);
+    const dead = await db.prepare('SELECT id FROM statuses WHERE expires_at <= ?').all(t);
+    for (const s of dead) {
+      await db.prepare('DELETE FROM status_items WHERE status_id = ?').run(s.id);
+      await db.prepare('DELETE FROM status_views WHERE status_id = ?').run(s.id);
+      await db.prepare('DELETE FROM statuses WHERE id = ?').run(s.id);
+    }
   } catch (e) {
     console.warn('[chat] sweeper error', e.message);
   }

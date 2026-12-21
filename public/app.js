@@ -42,6 +42,7 @@ const S = {
   activeDayConv: null,
   starred: new Set(),
   broadcasts: [],
+  statuses: { mine: [], mineViews: [], others: [] },
   polls: new Map(),        // pollId -> Map(choiceIndex -> Set(userId))
   archivedOpen: false,
 };
@@ -283,6 +284,7 @@ async function boot() {
   await refreshConvs();
   await refreshUsers();
   await refreshBroadcasts();
+  await refreshStatuses();
   // Land straight in the newest conversation instead of an empty middle screen.
   syncComposerButtons();
   if (S.convs.length && window.innerWidth > 820) await openConv(S.convs[0].id);
@@ -431,6 +433,8 @@ async function onEvent(data) {
     refreshConvs().catch(() => {});
     return;
   }
+  if (data.type === 'status') { await refreshStatuses(); return; }
+  if (data.type === 'status-view') { await refreshStatuses(); return; }
   if (data.type === 'conv-state') {
     const conv = S.convs.find((c) => c.id === data.convId);
     if (conv) Object.assign(conv, data.state);
@@ -2526,6 +2530,164 @@ function upgradeKeysFlow() {
     cancel.addEventListener('click', closeModal);
     body.append(go, cancel);
   });
+}
+
+/* ================= الحالات (24 ساعة) ================= */
+
+const STATUS_BGS = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'];
+
+async function refreshStatuses() {
+  try {
+    const data = await api('/api/statuses');
+    S.statuses = data;
+    renderStatusBar();
+  } catch { /* offline: keep what we have */ }
+}
+
+function renderStatusBar() {
+  const bar = document.querySelector('#status-bar');
+  if (!bar) return;
+  bar.innerHTML = '';
+  const mine = S.statuses.mine || [];
+  const self = el('button', 'status-item');
+  const selfRing = el('div', 'status-ring' + (mine.length ? ' mine' : ' add'));
+  const selfAv = el('div', 'avatar sm', initials(S.me.displayName));
+  if (S.me.avatarColor) selfAv.style.background = S.me.avatarColor;
+  selfRing.append(selfAv);
+  if (!mine.length) selfRing.append(el('span', 'status-plus', '+'));
+  self.append(selfRing);
+  self.append(el('span', 'status-name', 'حالتي'));
+  self.addEventListener('click', () => {
+    if (mine.length) openStatusViewer({ self: true });
+    else composeStatus();
+  });
+  bar.append(self);
+
+  for (const author of S.statuses.others || []) {
+    const item = el('button', 'status-item');
+    const unseen = author.items.some((i) => !i.seen);
+    const ring = el('div', 'status-ring' + (unseen ? '' : ' seen'));
+    const av = el('div', 'avatar sm', initials(author.displayName));
+    if (author.avatarColor) av.style.background = author.avatarColor;
+    ring.append(av);
+    item.append(ring);
+    item.append(el('span', 'status-name', author.displayName.split(' ')[0]));
+    item.addEventListener('click', () => openStatusViewer({ author }));
+    bar.append(item);
+  }
+}
+
+async function composeStatus() {
+  openModal((body) => {
+    body.append(el('h3', null, 'حالة جديدة'));
+    body.append(el('p', 'sub', 'بتتشال لوحدها بعد 24 ساعة، وبتتشفر لكل واحد من أصحابك على حدة.'));
+    const ta = el('textarea');
+    ta.rows = 3;
+    ta.placeholder = 'اكتب حالتك…';
+    body.append(ta);
+    let bg = STATUS_BGS[0];
+    const grid = el('div', 'wall-grid');
+    for (const key of STATUS_BGS) {
+      const cell = el('button', 'wall-cell wall-' + key + (key === bg ? ' selected' : ''), '');
+      cell.addEventListener('click', () => {
+        bg = key;
+        grid.querySelectorAll('.wall-cell').forEach((n) => n.classList.remove('selected'));
+        cell.classList.add('selected');
+      });
+      grid.append(cell);
+    }
+    body.append(grid);
+    const go = el('button', 'btn primary full', 'انشر الحالة');
+    go.addEventListener('click', async () => {
+      const text = ta.value.trim();
+      if (!text) return toast('اكتب حاجة الأول', true);
+      go.disabled = true;
+      try {
+        const payload = { t: 'text', text, bg, at: Date.now() };
+        const items = [];
+        for (const u of S.users) {
+          const env = await C.sealMessage({
+            identityPrivKey: S.identity.dhPrivateKey,
+            peerIdentityPub: u.identityPub,
+            convId: 'status',
+            payload,
+          });
+          const sig = await C.signMessage(S.identity.signPrivateKey, C.sealAad('status', env.header.epk));
+          items.push({ userId: u.id, header: env.header, iv: env.iv, ct: env.ct, sig });
+        }
+        await api('/api/statuses', { method: 'POST', body: { kind: 'text', bg, items } });
+        closeModal();
+        await refreshStatuses();
+        toast('الحالة اتنشرت');
+      } catch (e) {
+        toast(e.message, true);
+      } finally { go.disabled = false; }
+    });
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(go, cancel);
+  });
+}
+
+let statusTimer = null;
+
+async function openStatusViewer({ author, self }) {
+  const list = self
+    ? (S.statuses.mine || []).map((m) => ({ id: m.id, kind: m.kind, bg: m.bg, mine: true }))
+    : (author.items || []).map((i) => ({ ...i, mine: false }));
+  if (!list.length) return;
+  let index = 0;
+  const wrap = el('div', 'status-viewer');
+  const bars = el('div', 'status-bars');
+  wrap.append(bars);
+  const close = el('button', 'status-close', '✕');
+  close.addEventListener('click', () => { clearTimeout(statusTimer); wrap.remove(); });
+  wrap.append(close);
+  const stage = el('div', 'status-stage');
+  wrap.append(stage);
+
+  const show = async () => {
+    clearTimeout(statusTimer);
+    bars.innerHTML = '';
+    for (let i = 0; i < list.length; i += 1) {
+      const seg = el('span', 'status-seg');
+      if (i < index) seg.classList.add('done');
+      if (i === index) seg.classList.add('active');
+      bars.append(seg);
+    }
+    stage.className = 'status-stage wall-' + (list[index].bg || 'g1');
+    stage.innerHTML = '';
+    const item = list[index];
+    if (self) {
+      const mineItem = (S.statuses.mine || []).find((m) => m.id === item.id);
+      const views = ((S.statuses.mineViews || []).find((v) => v.id === item.id) || {}).views || [];
+      stage.append(el('div', 'status-text', 'حالتك — شاهدها ' + views.length));
+      if (mineItem) stage.append(el('div', 'status-when', new Date(mineItem.createdAt).toLocaleString('ar-EG')));
+    } else {
+      try {
+        const payload = await C.openSealed({
+          identityPrivKey: S.identity.dhPrivateKey,
+          convId: 'status',
+          header: item.header,
+          iv: item.iv,
+          ct: item.ct,
+        });
+        stage.append(el('div', 'status-text', payload.text || ''));
+        if (!item.seen) await api('/api/statuses/' + item.id + '/view', { method: 'POST', body: {} });
+      } catch {
+        stage.append(el('div', 'status-text', 'تعذر فك تشفير الحالة'));
+      }
+    }
+    statusTimer = setTimeout(() => {
+      if (index + 1 < list.length) { index += 1; show(); }
+      else wrap.remove();
+    }, 5000);
+  };
+  stage.addEventListener('click', () => {
+    if (index + 1 < list.length) { index += 1; show(); } else wrap.remove();
+  });
+  document.body.append(wrap);
+  show();
 }
 
 /* ================= قوائم البث ================= */

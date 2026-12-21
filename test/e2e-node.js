@@ -453,6 +453,43 @@ async function main() {
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
 
+  /* ---------- 9f. الحالات (24 ساعة) ---------- */
+  const statusPayload = { t: 'text', text: 'حالة تجريبية ' + tag, bg: 'g1', at: Date.now() };
+  const items = [];
+  for (const peer of [nour, karim]) {
+    const env = await C.sealMessage({
+      identityPrivKey: saad.identity.dhPrivateKey,
+      peerIdentityPub: peer.identity.pub || (await saad.users()).find((u) => u.id === peer.me.id).identityPub,
+      convId: 'status',
+      payload: statusPayload,
+    });
+    items.push({ userId: peer.me.id, header: env.header, iv: env.iv, ct: env.ct });
+  }
+  const st = await saad.api('/api/statuses', { method: 'POST', body: { kind: 'text', bg: 'g1', items } });
+  check('الحالة اتحفظت للطرفين', !!st.id && st.expiresAt > Date.now());
+  const nourStatuses = await nour.api('/api/statuses');
+  const saadStatus = nourStatuses.others.find((a) => a.id === saad.me.id);
+  check('نور شايف حالة سعد', !!saadStatus && saadStatus.items.length >= 1);
+  const firstItem = saadStatus.items[0];
+  const statusPlain = await C.openSealed({
+    identityPrivKey: nour.identity.dhPrivateKey,
+    convId: 'status',
+    header: firstItem.header,
+    iv: firstItem.iv,
+    ct: firstItem.ct,
+  });
+  check('نور قادر يفك تشفير الحالة', statusPlain.text === statusPayload.text, JSON.stringify(statusPlain).slice(0, 80));
+  await nour.api(`/api/statuses/${st.id}/view`, { method: 'POST', body: {} });
+  const saadStatuses = await saad.api('/api/statuses');
+  const views = saadStatuses.mineViews.find((m) => m.id === st.id);
+  check('المشاهدة اتسجلت عند صاحب الحالة', !!views && views.views.some((v) => v.userId === nour.me.id));
+  let statusForeignDelete = false;
+  try { await nour.api(`/api/statuses/${st.id}`, { method: 'DELETE' }); } catch (e) { statusForeignDelete = /403|404/.test(e.message); }
+  check('مش مسموح لحد تاني يحذف الحالة', statusForeignDelete);
+  await saad.api(`/api/statuses/${st.id}`, { method: 'DELETE' });
+  const afterDelete = await nour.api('/api/statuses');
+  check('الحالة اتشالت', !afterDelete.others.some((a) => a.id === saad.me.id && a.items.some((i) => i.id === st.id)));
+
   /* ---------- 9e. قوائم البث ---------- */
   const bl = await saad.api('/api/broadcasts', { method: 'POST', body: { name: 'قائمة الصحاب', memberIds: [nour.me.id, karim.me.id] } });
   check('قائمة بث اتعملت بعضوين', bl.list.members.length === 2, JSON.stringify(bl.list.members.map((m) => m.displayName)));
