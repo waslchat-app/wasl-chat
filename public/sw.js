@@ -1,7 +1,7 @@
 /* DARK service worker — caches the app shell only. Messages never go through
    the cache: every /api/ request is left to the network so ciphertext is
    fetched live and nothing private is stored by the service worker. */
-const CACHE = 'dark-shell-v3';
+const CACHE = 'dark-shell-v4';
 const SHELL = [
   '/',
   '/index.html',
@@ -34,16 +34,15 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return; // never cached, never intercepted
 
+  // Network first: a new deploy must reach the phone on the next open, not
+  // whenever the cache happens to expire. The cache is the offline fallback.
   event.respondWith(
-    caches.match(req).then((hit) => {
-      if (hit) return hit;
-      return fetch(req).then((res) => {
-        if (res && res.ok && (url.pathname === '/' || /\.(css|js|json|png|svg|ico|woff2?)$/.test(url.pathname))) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-        }
-        return res;
-      }).catch(() => caches.match('/index.html'));
-    }),
+    fetch(req).then((res) => {
+      if (res && res.ok && (url.pathname === '/' || /\.(css|js|json|png|svg|ico|woff2?)$/.test(url.pathname))) {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+      }
+      return res;
+    }).catch(() => caches.match(req).then((hit) => hit || caches.match('/index.html'))),
   );
 });
