@@ -688,6 +688,46 @@ route('POST', '/api/groups/:convId/members', async (req, res, url, params) => {
   json(res, 200, { conversation: await conversationView(conv.id, user.id), epoch: Number(updated.epoch) });
 });
 
+/* ---- إدارة أعضاء المجموعة: للمشرفين بس ---- */
+route('POST', '/api/groups/:convId/remove', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(params.convId);
+  if (!conv || conv.type !== 'group') return json(res, 404, { error: 'لا توجد مجموعة' });
+  if (!(await requireGroupAdmin(res, conv.id, user))) return;
+  const body = await readJson(req);
+  const targetId = String(body.userId || '');
+  if (targetId === user.id) return json(res, 400, { error: 'مش ممكن تشيل نفسك' });
+  if (!(await convMembers(conv.id)).includes(targetId)) return json(res, 404, { error: 'مش عضو' });
+  await db.prepare('DELETE FROM conversation_members WHERE conv_id = ? AND user_id = ?').run(conv.id, targetId);
+  // New epoch so the removed member cannot read anything sent from now on.
+  await db.prepare('UPDATE conversations SET epoch = epoch + 1 WHERE id = ?').run(conv.id);
+  for (const m of await convMembers(conv.id)) push(m, { type: 'conversation', convId: conv.id });
+  push(targetId, { type: 'conversation', convId: conv.id, removed: true });
+  await logAdmin(user.id, 'group-remove', conv.id, { targetId });
+  json(res, 200, { ok: true, epoch: Number(conv.epoch) + 1 });
+});
+
+route('POST', '/api/groups/:convId/admins', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const conv = await db.prepare('SELECT * FROM conversations WHERE id = ?').get(params.convId);
+  if (!conv || conv.type !== 'group') return json(res, 404, { error: 'لا توجد مجموعة' });
+  if (!(await requireGroupAdmin(res, conv.id, user))) return;
+  const body = await readJson(req);
+  const targetId = String(body.userId || '');
+  const makeAdmin = body.admin !== false;
+  if (!(await convMembers(conv.id)).includes(targetId)) return json(res, 404, { error: 'مش عضو' });
+  if (!makeAdmin) {
+    const admins = await db.prepare("SELECT COUNT(*) AS n FROM conversation_members WHERE conv_id = ? AND role = 'admin'").get(conv.id);
+    if (Number(admins.n) <= 1) return json(res, 400, { error: 'لازم يفضل مشرف واحد على الأقل' });
+  }
+  await db.prepare('UPDATE conversation_members SET role = ? WHERE conv_id = ? AND user_id = ?')
+    .run(makeAdmin ? 'admin' : 'member', conv.id, targetId);
+  for (const m of await convMembers(conv.id)) push(m, { type: 'conversation', convId: conv.id });
+  json(res, 200, { ok: true });
+});
+
 route('POST', '/api/messages', async (req, res, url) => {
   const user = await requireUser(req, res, url);
   if (!user) return;

@@ -453,6 +453,34 @@ async function main() {
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
 
+  /* ---------- 9d. مشرفين المجموعة ---------- */
+  const g = await saad.api('/api/groups', { method: 'POST', body: { name: 'مجموعة إدارة ' + tag, memberIds: [nour.me.id, karim.me.id] } });
+  const gid = g.conversation.id;
+  const gView = await saad.api('/api/conversations');
+  const gv = gView.conversations.find((c) => c.id === gid);
+  check('اللي عمل المجموعة بقى مشرف', gv.myRole === 'admin' && gv.members.find((m) => m.id === saad.me.id).role === 'admin');
+  check('الأعضاء التانيين عاديين', gv.members.find((m) => m.id === nour.me.id).role === 'member');
+
+  const extra = await new Client('إضافي').register(`extra_${tag}@test.local`, 'إضافي');
+  let memberAdd = false;
+  try { await nour.api(`/api/groups/${gid}/members`, { method: 'POST', body: { userId: extra.me.id } }); } catch (e) { memberAdd = /403/.test(e.message); }
+  check('العضو العادي مش قادر يضيف حد للمجموعة', memberAdd);
+
+  await saad.api(`/api/groups/${gid}/admins`, { method: 'POST', body: { userId: nour.me.id, admin: true } });
+  const gv2 = (await saad.api('/api/conversations')).conversations.find((c) => c.id === gid);
+  check('المشرف يقدر يرقّي عضو لمشرف', gv2.members.find((m) => m.id === nour.me.id).role === 'admin');
+
+  await saad.api(`/api/groups/${gid}/remove`, { method: 'POST', body: { userId: karim.me.id } });
+  const gv3 = (await saad.api('/api/conversations')).conversations.find((c) => c.id === gid);
+  check('المشرف يقدر يشيل عضو', !gv3.members.some((m) => m.id === karim.me.id));
+
+  let selfDemote = false;
+  try {
+    await saad.api(`/api/groups/${gid}/admins`, { method: 'POST', body: { userId: saad.me.id, admin: false } });
+    await nour.api(`/api/groups/${gid}/admins`, { method: 'POST', body: { userId: nour.me.id, admin: false } });
+  } catch (e) { selfDemote = /400|403/.test(e.message); }
+  check('مش ممكن تتنازل عن آخر مشرف', selfDemote);
+
   /* ---------- 9c. نسخة احتياطية للمفاتيح ---------- */
   const idA = await C.generateIdentity();
   check('المفاتيح الجديدة قابلة للتصدير', !!idA.dhPriv && !!idA.signPriv);

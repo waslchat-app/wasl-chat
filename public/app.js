@@ -41,6 +41,7 @@ const S = {
   lastDay: null,
   activeDayConv: null,
   starred: new Set(),
+  polls: new Map(),        // pollId -> Map(choiceIndex -> Set(userId))
   archivedOpen: false,
 };
 
@@ -368,7 +369,18 @@ async function onEvent(data) {
     }
     return;
   }
-  if (data.type === 'conversation') { await refreshConvs(); return; }
+  if (data.type === 'conversation') {
+    if (data.removed && S.active && S.active.id === data.convId) {
+      S.active = null;
+      $('#chat-inner').hidden = true;
+      $('#empty-state').hidden = false;
+      $('#messages').innerHTML = '';
+      S.rendered.clear();
+      toast('اتشلت من المجموعة');
+    }
+    await refreshConvs();
+    return;
+  }
   if (data.type === 'receipt') {
     for (const mid of data.messageIds) {
       if (!S.receipts.has(mid)) S.receipts.set(mid, new Set());
@@ -1145,6 +1157,11 @@ async function receiveMessage(msg, opts = {}) {
     applyReaction(msg, payload);
     return null;
   }
+  if (payload && payload.t === 'vote') {
+    S.rendered.add(msg.id);
+    applyVote(msg, payload);
+    return null;
+  }
   if (msg.kind === 'sealed') {
     // The ratchet can start now that both sides exist; delivery already happened.
     findUser(msg.senderId).then((peer) => { if (peer) startHandshake(peer).catch(() => {}); }).catch(() => {});
@@ -1399,6 +1416,8 @@ function renderMessage(msg, payload) {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
     if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
     bubble.append(renderFile(payload));
+  } else if (payload.t === 'poll') {
+    bubble.append(renderPoll(payload));
   } else if (payload.t === 'contact') {
     bubble.append(renderContact(payload));
   } else if (payload.t === 'location') {
@@ -2046,6 +2065,8 @@ function openChatMenu() {
     { label: 'الخلفية والثيم', icon: 'image', run: () => openWallpaperPicker(conv) },
     { label: 'المعرض', icon: 'file', run: () => openGallery(conv) },
     { label: 'الرسائل المميزة', icon: 'star', run: () => openStarred(conv) },
+    ...(conv.type === 'group' ? [{ label: 'أعضاء المجموعة', icon: 'users', run: () => openGroupInfo(conv) }] : []),
+    { label: 'تصويت', icon: 'info', run: () => createPoll() },
     { label: 'مشاركة جهة اتصال', icon: 'userplus', run: () => pickContact() },
     { label: 'مشاركة الموقع', icon: 'pin', run: () => shareLocation() },
     { label: 'تصدير المحادثة', icon: 'copy', run: () => exportChat(conv) },
@@ -2492,6 +2513,166 @@ function upgradeKeysFlow() {
     const cancel = el('button', 'btn ghost full', 'إلغاء');
     cancel.addEventListener('click', closeModal);
     body.append(go, cancel);
+  });
+}
+
+/* ================= إدارة المجموعة ================= */
+
+function openGroupInfo(conv) {
+  const amAdmin = conv.myRole === 'admin';
+  openModal((body) => {
+    body.append(el('h3', null, conv.name || 'المجموعة'));
+    body.append(el('p', 'sub', `${conv.members.length} أعضاء · ${amAdmin ? 'إنت مشرف' : 'عضو'}`));
+    const list = el('div', 'info-list');
+    for (const m of conv.members) {
+      const row = el('div', 'member-row');
+      row.append(el('div', 'avatar sm', initials(m.displayName)));
+      const txt = el('div', 'info-text');
+      txt.append(el('strong', null, m.displayName + (m.id === S.me.id ? ' (إنت)' : '')));
+      txt.append(el('span', 'muted small', m.role === 'admin' ? 'مشرف' : (m.online ? 'متصل' : 'عضو')));
+      row.append(txt);
+      if (amAdmin && m.id !== S.me.id) {
+        const acts = el('div', 'member-actions');
+        const promote = el('button', 'btn ghost sm', m.role === 'admin' ? 'تنزيل' : 'ترقية');
+        promote.addEventListener('click', async () => {
+          try {
+            await api(`/api/groups/${conv.id}/admins`, { method: 'POST', body: { userId: m.id, admin: m.role !== 'admin' } });
+            closeModal();
+            await refreshConvs();
+            toast(m.role === 'admin' ? 'اتنزّل لعضو' : 'بقى مشرف');
+          } catch (e) { toast(e.message, true); }
+        });
+        const remove = el('button', 'btn ghost sm danger', 'إزالة');
+        remove.addEventListener('click', async () => {
+          try {
+            await api(`/api/groups/${conv.id}/remove`, { method: 'POST', body: { userId: m.id } });
+            closeModal();
+            await refreshConvs();
+            toast('اتشال من المجموعة');
+          } catch (e) { toast(e.message, true); }
+        });
+        acts.append(promote, remove);
+        row.append(acts);
+      }
+      list.append(row);
+    }
+    body.append(list);
+    if (amAdmin) {
+      const add = el('button', 'btn primary full', 'إضافة عضو');
+      add.addEventListener('click', () => { closeModal(); $('#btn-add-member').click(); });
+      body.append(add);
+    }
+    const close = el('button', 'btn ghost full', 'إغلاق');
+    close.addEventListener('click', closeModal);
+    body.append(close);
+  });
+}
+
+/* ================= تصويتات ================= */
+
+function pollVotes(pollId) {
+  if (!S.polls.has(pollId)) S.polls.set(pollId, new Map());
+  return S.polls.get(pollId);
+}
+
+function applyVote(msg, payload) {
+  const votes = pollVotes(payload.poll);
+  for (const [choice, set] of votes) {
+    if (set.has(msg.senderId)) {
+      set.delete(msg.senderId);
+      if (!set.size) votes.delete(choice);
+    }
+  }
+  const set = new Set(votes.get(payload.choice) || []);
+  set.add(msg.senderId);
+  votes.set(payload.choice, set);
+  paintPoll(payload.poll);
+}
+
+function paintPoll(pollId) {
+  const node = document.querySelector('[data-poll="' + pollId + '"]');
+  if (!node) return;
+  const votes = pollVotes(pollId);
+  let total = 0;
+  for (const set of votes.values()) total += set.size;
+  const mine = new Set();
+  for (const [choice, set] of votes) if (set.has(S.me.id)) mine.add(choice);
+  node.querySelectorAll('.poll-opt').forEach((btn) => {
+    const idx = Number(btn.dataset.choice);
+    const set = votes.get(idx) || new Set();
+    const pct = total ? Math.round((set.size / total) * 100) : 0;
+    btn.classList.toggle('voted', mine.has(idx));
+    const bar = btn.querySelector('.poll-bar');
+    if (bar) bar.style.width = pct + '%';
+    const count = btn.querySelector('.poll-count');
+    if (count) count.textContent = set.size ? `${pct}% · ${set.size}` : '';
+  });
+  const foot = node.querySelector('.poll-total');
+  if (foot) foot.textContent = total ? `${total} صوت` : 'لسه محدش صوّت';
+}
+
+function renderPoll(payload) {
+  const wrap = el('div', 'poll');
+  wrap.dataset.poll = payload.pollId;
+  wrap.append(el('div', 'poll-q', payload.q || 'تصويت'));
+  (payload.opts || []).forEach((opt, idx) => {
+    const btn = el('button', 'poll-opt');
+    btn.dataset.choice = String(idx);
+    const bar = el('i', 'poll-bar');
+    btn.append(bar);
+    btn.append(el('span', 'poll-label', opt));
+    btn.append(el('span', 'poll-count'));
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const votes = pollVotes(payload.pollId);
+      const mine = [...votes.values()].some((set) => set.has(S.me.id));
+      sendEncrypted(S.active, { t: 'vote', poll: payload.pollId, choice: idx, at: Date.now() })
+        .catch((err) => toast(err.message, true));
+      if (!mine) { /* the echo from the server repaints the result */ }
+    });
+    wrap.append(btn);
+  });
+  wrap.append(el('div', 'poll-total'));
+  setTimeout(() => paintPoll(payload.pollId), 0);
+  return wrap;
+}
+
+function createPoll() {
+  openModal((body) => {
+    body.append(el('h3', null, 'تصويت جديد'));
+    const f = el('label', 'field');
+    f.append(el('span', null, 'السؤال'));
+    const q = el('input');
+    q.placeholder = 'مثلاً: نخرج إمتى؟';
+    f.append(q);
+    const opts = [];
+    const box = el('div', 'poll-inputs');
+    for (let i = 0; i < 4; i += 1) {
+      const inp = el('input');
+      inp.placeholder = 'اختيار ' + (i + 1) + (i > 1 ? ' (اختياري)' : '');
+      opts.push(inp);
+      box.append(inp);
+    }
+    const go = el('button', 'btn primary full', 'ابعت التصويت');
+    go.addEventListener('click', async () => {
+      const question = q.value.trim();
+      const list = opts.map((n) => n.value.trim()).filter(Boolean);
+      if (!question) return toast('اكتب السؤال', true);
+      if (list.length < 2) return toast('لازم اختيارين على الأقل', true);
+      try {
+        closeModal();
+        await sendEncrypted(S.active, {
+          t: 'poll',
+          pollId: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          q: question,
+          opts: list,
+          at: Date.now(),
+        });
+      } catch (e) { toast(e.message, true); }
+    });
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(f, box, go, cancel);
   });
 }
 

@@ -705,3 +705,47 @@ html[data-theme-accent="theme-amber"] { --accent: #d99a2b; }
   font-size: 18px;
   cursor: pointer;
 }
+
+/* تصويتات */
+.poll { min-width: 200px; max-width: 260px; }
+.poll-q { font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+.poll-opt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--line, #223);
+  background: transparent;
+  color: var(--text, #e9edef);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.poll-opt .poll-bar {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: rgba(0, 168, 132, .22);
+  transition: width .25s ease;
+}
+.poll-opt.voted { border-color: var(--accent, #00a884); }
+.poll-label { position: relative; z-index: 1; text-align: start; }
+.poll-count { position: relative; z-index: 1; color: var(--muted, #8696a0); font-size: 11px; }
+.poll-total { color: var(--muted, #8696a0); font-size: 11px; margin-top: 2px; }
+.poll-inputs { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; }
+.poll-inputs input { width: 100%; }
+
+/* أعضاء المجموعة */
+.member-row { display: flex; align-items: center; gap: 10px; }
+.member-row .info-text { flex: 1; }
+.member-actions { display: flex; gap: 6px; }
+.member-actions .btn.sm { margin-inline-start: 0; }
+.btn.danger.sm, .btn.ghost.danger { color: #f87171; border-color: #f87171; }
