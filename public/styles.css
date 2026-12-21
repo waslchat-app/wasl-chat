@@ -629,5 +629,7 @@ input.settings-input {
 .star-row { padding: 10px 0; border-bottom: 1px solid var(--line, #223); cursor: pointer; }
 .btn.danger { background: #b3261e; color: #fff; border-color: transparent; }
 
-.bubble.deleted { max-width: 78%; }
+.bubble.deleted { display: inline-block; max-width: 78%; }
+.del-body { display: flex; align-items: center; gap: 6px; }
 .bubble.deleted .text { white-space: normal; word-break: break-word; }
+.bubble.deleted .msg-meta { display: block; margin-top: 2px; }

@@ -1374,8 +1374,10 @@ function renderMessage(msg, payload) {
   const bubble = el('div', 'bubble');
   if (msg.deleted) {
     bubble.classList.add('deleted');
-    bubble.innerHTML = ICON('ban', 'ico sm');
-    bubble.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+    const delBody = el('div', 'del-body');
+    delBody.innerHTML = ICON('ban', 'ico sm');
+    delBody.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+    bubble.append(delBody);
     node.dataset.deleted = '1';
   } else if (!payload || payload.t === 'error') {
     bubble.classList.add('cipher-note');
@@ -1727,8 +1729,10 @@ function paintDeleted(node, mine) {
   bubble.innerHTML = '';
   bubble.classList.remove('cipher-note');
   bubble.classList.add('deleted');
-  bubble.innerHTML = ICON('ban', 'ico sm');
-  bubble.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+  const delBody = el('div', 'del-body');
+  delBody.innerHTML = ICON('ban', 'ico sm');
+  delBody.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+  bubble.append(delBody);
   if (meta) bubble.append(meta);
   node.dataset.deleted = '1';
 }
