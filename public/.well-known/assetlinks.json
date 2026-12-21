@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.dark.chat",
+    "sha256_cert_fingerprints": ["4D:E0:18:6F:22:B8:48:0C:E8:81:3B:33:7C:C4:E9:C2:C1:C5:8A:A3:3D:5A:CE:13:44:39:90:6E:69:7D:70:85"]
+  }
+}]
