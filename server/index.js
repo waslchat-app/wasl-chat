@@ -688,6 +688,67 @@ route('POST', '/api/groups/:convId/members', async (req, res, url, params) => {
   json(res, 200, { conversation: await conversationView(conv.id, user.id), epoch: Number(updated.epoch) });
 });
 
+/* ---- قوائم البث ---- */
+async function broadcastView(row) {
+  const members = await db.prepare('SELECT user_id FROM broadcast_members WHERE list_id = ?').all(row.id);
+  const users = [];
+  for (const m of members) {
+    const u = await db.prepare('SELECT id, display_name, avatar_color FROM users WHERE id = ?').get(m.user_id);
+    if (u) users.push({ id: u.id, displayName: u.display_name, avatarColor: u.avatar_color || null });
+  }
+  return { id: row.id, name: row.name, createdAt: Number(row.created_at), members: users };
+}
+
+route('GET', '/api/broadcasts', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const rows = await db.prepare('SELECT * FROM broadcast_lists WHERE owner_id = ? ORDER BY created_at').all(user.id);
+  const lists = [];
+  for (const r of rows) lists.push(await broadcastView(r));
+  json(res, 200, { lists });
+});
+
+route('POST', '/api/broadcasts', async (req, res, url) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const body = await readJson(req);
+  const name = String(body.name || '').trim().slice(0, 40) || 'قائمة بث';
+  const memberIds = Array.from(new Set((body.memberIds || []).map(String))).filter((x) => x && x !== user.id);
+  if (!memberIds.length) return json(res, 400, { error: 'اختار عضو واحد على الأقل' });
+  const lid = id('bl');
+  await db.prepare('INSERT INTO broadcast_lists (id, owner_id, name, created_at) VALUES (?, ?, ?, ?)').run(lid, user.id, name, now());
+  const ins = db.prepare('INSERT INTO broadcast_members (list_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING');
+  for (const m of memberIds) {
+    const exists = await db.prepare('SELECT id FROM users WHERE id = ?').get(m);
+    if (exists) await ins.run(lid, m);
+  }
+  const row = await db.prepare('SELECT * FROM broadcast_lists WHERE id = ?').get(lid);
+  json(res, 200, { list: await broadcastView(row) });
+});
+
+route('POST', '/api/broadcasts/:listId/members', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM broadcast_lists WHERE id = ?').get(params.listId);
+  if (!row || row.owner_id !== user.id) return json(res, 404, { error: 'لا توجد قائمة' });
+  const body = await readJson(req);
+  const target = String(body.userId || '');
+  if (!target || target === user.id) return json(res, 400, { error: 'عضو غير صالح' });
+  if (body.remove) await db.prepare('DELETE FROM broadcast_members WHERE list_id = ? AND user_id = ?').run(row.id, target);
+  else await db.prepare('INSERT INTO broadcast_members (list_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(row.id, target);
+  json(res, 200, { list: await broadcastView(row) });
+});
+
+route('DELETE', '/api/broadcasts/:listId', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM broadcast_lists WHERE id = ?').get(params.listId);
+  if (!row || row.owner_id !== user.id) return json(res, 404, { error: 'لا توجد قائمة' });
+  await db.prepare('DELETE FROM broadcast_members WHERE list_id = ?').run(row.id);
+  await db.prepare('DELETE FROM broadcast_lists WHERE id = ?').run(row.id);
+  json(res, 200, { ok: true });
+});
+
 /* ---- إدارة أعضاء المجموعة: للمشرفين بس ---- */
 route('POST', '/api/groups/:convId/remove', async (req, res, url, params) => {
   const user = await requireUser(req, res, url);

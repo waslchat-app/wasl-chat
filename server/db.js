@@ -85,6 +85,17 @@ const REST_TABLE = (bigint, blob) => `
       wallpaper TEXT,
       PRIMARY KEY (conv_id, user_id)
     );
+    CREATE TABLE IF NOT EXISTS broadcast_lists (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at ${bigint} NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS broadcast_members (
+      list_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      PRIMARY KEY (list_id, user_id)
+    );
     CREATE TABLE IF NOT EXISTS starred (
       message_id TEXT NOT NULL,
       user_id TEXT NOT NULL,

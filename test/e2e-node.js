@@ -453,6 +453,20 @@ async function main() {
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
 
+  /* ---------- 9e. قوائم البث ---------- */
+  const bl = await saad.api('/api/broadcasts', { method: 'POST', body: { name: 'قائمة الصحاب', memberIds: [nour.me.id, karim.me.id] } });
+  check('قائمة بث اتعملت بعضوين', bl.list.members.length === 2, JSON.stringify(bl.list.members.map((m) => m.displayName)));
+  const bls = await saad.api('/api/broadcasts');
+  check('القوائم بترجع لصاحبها', bls.lists.length === 1 && bls.lists[0].id === bl.list.id);
+  const nourLists = await nour.api('/api/broadcasts');
+  check('القوائم مش ظاهرة لحد تاني', nourLists.lists.length === 0);
+  let foreignDelete = false;
+  try { await nour.api('/api/broadcasts/' + bl.list.id, { method: 'DELETE' }); } catch (e) { foreignDelete = /404|403/.test(e.message); }
+  check('مش مسموح لحد تاني يحذف القائمة', foreignDelete);
+  await saad.api('/api/broadcasts/' + bl.list.id + '/members', { method: 'POST', body: { userId: karim.me.id, remove: true } });
+  const bl2 = (await saad.api('/api/broadcasts')).lists.find((l) => l.id === bl.list.id);
+  check('عضو اتشال من القائمة', bl2.members.length === 1);
+
   /* ---------- 9d. مشرفين المجموعة ---------- */
   const g = await saad.api('/api/groups', { method: 'POST', body: { name: 'مجموعة إدارة ' + tag, memberIds: [nour.me.id, karim.me.id] } });
   const gid = g.conversation.id;

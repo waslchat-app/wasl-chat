@@ -41,6 +41,7 @@ const S = {
   lastDay: null,
   activeDayConv: null,
   starred: new Set(),
+  broadcasts: [],
   polls: new Map(),        // pollId -> Map(choiceIndex -> Set(userId))
   archivedOpen: false,
 };
@@ -281,6 +282,7 @@ async function boot() {
   connectEvents();
   await refreshConvs();
   await refreshUsers();
+  await refreshBroadcasts();
   // Land straight in the newest conversation instead of an empty middle screen.
   syncComposerButtons();
   if (S.convs.length && window.innerWidth > 820) await openConv(S.convs[0].id);
@@ -1413,6 +1415,7 @@ function renderMessage(msg, payload) {
   } else if (payload.t === 'text') {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
     if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
+    if (payload.broadcast) bubble.append(el('div', 'fwd-label', '📢 بث: ' + payload.broadcast));
     bubble.append(el('span', 'text', payload.text));
   } else if (payload.t === 'voice') {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
@@ -1675,6 +1678,9 @@ $('#btn-reply-cancel').addEventListener('click', clearReply);
 
 const chatMenuBtn = $('#btn-chat-menu');
 if (chatMenuBtn) chatMenuBtn.addEventListener('click', openChatMenu);
+
+const broadcastsBtn = $('#btn-broadcasts');
+if (broadcastsBtn) broadcastsBtn.addEventListener('click', async () => { await refreshUsers(); await refreshBroadcasts(); openBroadcasts(); });
 
 const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
@@ -2519,6 +2525,126 @@ function upgradeKeysFlow() {
     const cancel = el('button', 'btn ghost full', 'إلغاء');
     cancel.addEventListener('click', closeModal);
     body.append(go, cancel);
+  });
+}
+
+/* ================= قوائم البث ================= */
+
+async function refreshBroadcasts() {
+  try {
+    const { lists } = await api('/api/broadcasts');
+    S.broadcasts = lists;
+  } catch { S.broadcasts = []; }
+}
+
+function openBroadcasts() {
+  openModal((body) => {
+    body.append(el('h3', null, 'قوائم البث'));
+    body.append(el('p', 'sub', 'قائمة بث بتوصل رسالتك لكل عضو على حدة، كل واحد في محادثته المشفّرة.'));
+    const lists = S.broadcasts || [];
+    if (!lists.length) body.append(el('p', 'muted small', 'مفيش قوائم لسه. اعمل واحدة واختار الأعضاء.'));
+    for (const list of lists) {
+      const row = el('div', 'member-row');
+      const av = el('div', 'avatar sm', String(list.members.length));
+      const txt = el('div', 'info-text');
+      txt.append(el('strong', null, list.name));
+      txt.append(el('span', 'muted small', list.members.length + ' أعضاء'));
+      row.append(av, txt);
+      const acts = el('div', 'member-actions');
+      const send = el('button', 'btn ghost sm', 'ابعت');
+      send.addEventListener('click', () => { closeModal(); openBroadcastComposer(list); });
+      const del = el('button', 'btn ghost sm danger', 'حذف');
+      del.addEventListener('click', async () => {
+        try {
+          await api('/api/broadcasts/' + list.id, { method: 'DELETE' });
+          await refreshBroadcasts();
+          closeModal();
+          openBroadcasts();
+          toast('القائمة اتحذفت');
+        } catch (e) { toast(e.message, true); }
+      });
+      acts.append(send, del);
+      row.append(acts);
+      body.append(row);
+    }
+    const create = el('button', 'btn primary full', 'قائمة جديدة');
+    create.addEventListener('click', () => { closeModal(); openBroadcastCreate(); });
+    body.append(create);
+    const close = el('button', 'btn ghost full', 'إغلاق');
+    close.addEventListener('click', closeModal);
+    body.append(close);
+  });
+}
+
+function openBroadcastCreate() {
+  const chosen = new Set();
+  openModal((body) => {
+    body.append(el('h3', null, 'قائمة بث جديدة'));
+    const f = el('label', 'field');
+    f.append(el('span', null, 'اسم القائمة'));
+    const nameInput = el('input');
+    nameInput.placeholder = 'مثلاً: الصحاب';
+    f.append(nameInput);
+    body.append(f);
+    if (!S.users.length) body.append(el('p', 'muted small', 'مفيش مستخدمين تانيين لسه.'));
+    for (const u of S.users) {
+      const row = el('div', 'user-row');
+      row.append(el('div', 'avatar', initials(u.displayName)));
+      row.append(el('div', null, u.displayName));
+      row.addEventListener('click', () => {
+        if (chosen.has(u.id)) { chosen.delete(u.id); row.classList.remove('selected'); }
+        else { chosen.add(u.id); row.classList.add('selected'); }
+      });
+      body.append(row);
+    }
+    const go = el('button', 'btn primary full', 'إنشاء القائمة');
+    go.addEventListener('click', async () => {
+      if (!chosen.size) return toast('اختار عضو واحد على الأقل', true);
+      try {
+        await api('/api/broadcasts', { method: 'POST', body: { name: nameInput.value.trim(), memberIds: [...chosen] } });
+        await refreshBroadcasts();
+        closeModal();
+        openBroadcasts();
+        toast('القائمة اتعملت');
+      } catch (e) { toast(e.message, true); }
+    });
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(go, cancel);
+  });
+}
+
+function openBroadcastComposer(list) {
+  openModal((body) => {
+    body.append(el('h3', null, 'بث لـ ' + list.name));
+    body.append(el('p', 'sub', 'هتوصل لكل عضو في محادثة مشفّرة لوحده: ' + list.members.map((m) => m.displayName).join('، ')));
+    const f = el('label', 'field');
+    f.append(el('span', null, 'الرسالة'));
+    const input = el('textarea');
+    input.rows = 3;
+    f.append(input);
+    const go = el('button', 'btn primary full', 'ابعت للكل');
+    go.addEventListener('click', async () => {
+      const text = input.value.trim();
+      if (!text) return toast('اكتب رسالة', true);
+      go.disabled = true;
+      let sent = 0;
+      try {
+        for (const m of list.members) {
+          const { conversation } = await api('/api/conversations/direct', { method: 'POST', body: { peerId: m.id } });
+          await sendEncrypted(conversation, { t: 'text', text, broadcast: list.name, at: Date.now() });
+          sent += 1;
+        }
+        closeModal();
+        await refreshConvs();
+        toast('اتبعتت لـ ' + sent + ' عضو');
+      } catch (e) {
+        toast('اتبعتت لـ ' + sent + ' وفشلت واحدة: ' + e.message, true);
+      } finally { go.disabled = false; }
+    });
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(f, go, cancel);
   });
 }
 
