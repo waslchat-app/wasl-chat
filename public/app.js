@@ -40,6 +40,8 @@ const S = {
   lastByConv: new Map(),   // convId -> last decrypted payload (for list previews)
   lastDay: null,
   activeDayConv: null,
+  starred: new Set(),
+  archivedOpen: false,
 };
 
 /* ================= IndexedDB (device-only key store) ================= */
@@ -76,6 +78,16 @@ async function idbSet(store, key, value) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(store, 'readwrite');
     tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function idbDel(store, key) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -367,6 +379,46 @@ async function onEvent(data) {
     S.payloads.delete(data.messageId);
     return;
   }
+  if (data.type === 'delete') {
+    // Recalled by the sender: the ciphertext is gone server-side, so this is
+    // the only copy of the plaintext that can still be around. Drop it.
+    S.payloads.delete(data.messageId);
+    idbDel('msgs', data.messageId).catch(() => {});
+    const node = document.querySelector(`[data-msg="${data.messageId}"]`);
+    if (node) {
+      paintDeleted(node, node.classList.contains('mine'));
+      node.querySelectorAll('.reactions').forEach((n) => { n.hidden = true; n.innerHTML = ''; });
+    }
+    S.lastByConv.delete(data.convId);
+    refreshConvs().catch(() => {});
+    return;
+  }
+  if (data.type === 'delete-for-me') {
+    const node = document.querySelector(`[data-msg="${data.messageId}"]`);
+    if (node) node.remove();
+    S.payloads.delete(data.messageId);
+    idbDel('msgs', data.messageId).catch(() => {});
+    return;
+  }
+  if (data.type === 'clear') {
+    if (S.active && S.active.id === data.convId) {
+      $('#messages').innerHTML = '';
+      S.rendered.clear();
+      S.payloads.clear();
+      S.lastByConv.delete(data.convId);
+      S.lastDay = null;
+      S.activeDayConv = data.convId;
+    }
+    refreshConvs().catch(() => {});
+    return;
+  }
+  if (data.type === 'conv-state') {
+    const conv = S.convs.find((c) => c.id === data.convId);
+    if (conv) Object.assign(conv, data.state);
+    if (S.active && S.active.id === data.convId) { Object.assign(S.active, data.state); applyWallpaper(S.active); }
+    renderConvList();
+    return;
+  }
   if (data.type === 'typing') {
     if (S.active && data.convId === S.active.id && data.userId !== S.me.id) {
       const box = $('#typing');
@@ -423,41 +475,78 @@ function renderConvList() {
   list.innerHTML = '';
   setTitle();
   const q = S.filter.trim().toLowerCase();
-  const shown = q ? S.convs.filter((c) => convTitle(c).toLowerCase().includes(q)) : S.convs;
   if (!S.convs.length) { emptyRow('مفيش محادثات لسه. افتح «جهات الاتصال» وابدأ مع حد.', list); return; }
-  if (!shown.length) { emptyRow('مفيش محادثة بالاسم ده.', list); return; }
-  for (const conv of shown) {
-    const peer = conv.type === 'direct' ? conv.members.find((m) => m.id !== S.me.id) : null;
-    const node = el('div', 'conv' + (S.active && S.active.id === conv.id ? ' active' : ''));
-    const av = el('div', 'avatar' + (peer && peer.online ? ' online' : ''));
-    if (conv.type === 'group') av.innerHTML = ICON('users');
-    else av.textContent = initials(convTitle(conv));
-    if (peer && peer.avatarColor) av.style.background = peer.avatarColor;
+  const matched = q ? S.convs.filter((c) => convTitle(c).toLowerCase().includes(q)) : S.convs;
+  const archived = matched.filter((c) => c.archived);
+  const shown = matched.filter((c) => !c.archived);
+  if (!matched.length) { emptyRow('مفيش محادثة بالاسم ده.', list); return; }
+  if (archived.length) {
+    const row = el('div', 'conv archived-row');
+    const av = el('div', 'avatar');
+    av.innerHTML = ICON('archive');
     const body = el('div', 'conv-body');
     const top = el('div', 'conv-top');
-    top.append(el('strong', null, convTitle(conv)));
-    top.append(el('span', 'conv-time', conv.lastMessageAt ? fmtListTime(conv.lastMessageAt) : ''));
+    top.append(el('strong', null, 'المؤرشفة'));
+    top.append(el('span', 'conv-time', String(archived.length)));
     body.append(top);
-    const bottom = el('div', 'conv-bottom');
-    const preview = el('div', 'conv-preview');
-    const last = S.lastByConv.get(conv.id);
-    if (last) {
-      const label = last.t === 'voice' ? '🎤 رسالة صوتية'
-        : last.t === 'file' ? '📎 ' + (last.name || 'ملف')
-        : String(last.text || '').replace(/\s+/g, ' ');
-      preview.append(document.createTextNode(label.slice(0, 60)));
-    } else if (conv.type === 'group') {
-      preview.append(document.createTextNode(`${conv.members.length} أعضاء`));
-    } else {
-      preview.append(document.createTextNode(peer && peer.online ? 'متصل الآن' : 'رسائل مشفّرة'));
-    }
-    bottom.append(preview);
-    if (conv.unread) bottom.append(el('span', 'badge', String(conv.unread)));
-    body.append(bottom);
-    node.append(av, body);
-    node.addEventListener('click', () => openConv(conv.id));
-    list.append(node);
+    body.append(el('div', 'conv-bottom', S.archivedOpen ? 'اضغط للإخفاء' : 'اضغط للعرض'));
+    row.append(av, body);
+    row.addEventListener('click', () => { S.archivedOpen = !S.archivedOpen; renderConvList(); });
+    list.append(row);
+    if (S.archivedOpen) for (const conv of archived) list.append(convRow(conv));
   }
+  for (const conv of shown) list.append(convRow(conv));
+}
+
+function convRow(conv) {
+  const peer = conv.type === 'direct' ? conv.members.find((m) => m.id !== S.me.id) : null;
+  const node = el('div', 'conv' + (S.active && S.active.id === conv.id ? ' active' : ''));
+  const av = el('div', 'avatar' + (peer && peer.online ? ' online' : ''));
+  if (conv.type === 'group') av.innerHTML = ICON('users');
+  else av.textContent = initials(convTitle(conv));
+  if (peer && peer.avatarColor) av.style.background = peer.avatarColor;
+  const body = el('div', 'conv-body');
+  const top = el('div', 'conv-top');
+  const nameRow = el('strong');
+  if (conv.pinned) nameRow.innerHTML = ICON('pin', 'ico sm') + ' ';
+  nameRow.append(document.createTextNode(convTitle(conv)));
+  top.append(nameRow);
+  const timeRow = el('span', 'conv-time');
+  if (conv.mutedUntil && (conv.mutedUntil < 0 || conv.mutedUntil > Date.now())) timeRow.innerHTML = ICON('bell-off', 'ico sm') + ' ';
+  timeRow.append(document.createTextNode(conv.lastMessageAt ? fmtListTime(conv.lastMessageAt) : ''));
+  top.append(timeRow);
+  body.append(top);
+  const bottom = el('div', 'conv-bottom');
+  const preview = el('div', 'conv-preview');
+  const last = S.lastByConv.get(conv.id);
+  if (last) {
+    const label = last.t === 'voice' ? '🎤 رسالة صوتية'
+      : last.t === 'file' ? '📎 ' + (last.name || 'ملف')
+      : String(last.text || '').replace(/\s+/g, ' ');
+    preview.append(document.createTextNode((last.forwarded ? '↪ ' : '') + label.slice(0, 60)));
+  } else if (conv.lastMessage && conv.lastMessage.deleted) {
+    preview.append(document.createTextNode('تم حذف هذه الرسالة'));
+  } else if (conv.lastMessage && conv.lastMessage.kind === 'file') {
+    preview.append(document.createTextNode('📎 ملف'));
+  } else if (conv.type === 'group') {
+    preview.append(document.createTextNode(`${conv.members.length} أعضاء`));
+  } else {
+    preview.append(document.createTextNode(peer && peer.online ? 'متصل الآن' : 'رسائل مشفّرة'));
+  }
+  bottom.append(preview);
+  if (conv.unread) bottom.append(el('span', 'badge', String(conv.unread)));
+  body.append(bottom);
+  node.append(av, body);
+  node.addEventListener('click', () => openConv(conv.id));
+  let pressTimer = null;
+  const startPress = () => { pressTimer = setTimeout(() => { pressTimer = null; openConvMenu(conv); }, 520); };
+  const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+  node.addEventListener('pointerdown', startPress);
+  node.addEventListener('pointerup', cancelPress);
+  node.addEventListener('pointercancel', cancelPress);
+  node.addEventListener('pointerleave', cancelPress);
+  node.addEventListener('contextmenu', (e) => { e.preventDefault(); openConvMenu(conv); });
+  return node;
 }
 async function refreshUsers() {
   const { users } = await api('/api/users');
@@ -512,6 +601,7 @@ async function openConv(convId) {
   $('#typing').hidden = true;
   S.lastDay = null;
   S.activeDayConv = convId;
+  applyWallpaper(conv);
   $('#emoji-panel').hidden = true;
   clearReply();
   syncComposerButtons();
@@ -524,6 +614,8 @@ async function openConv(convId) {
     if (!S.receipts.has(r.message_id)) S.receipts.set(r.message_id, new Set());
     S.receipts.get(r.message_id).add(r.user_id);
   }
+  S.starred.clear();
+  for (const m of messages) if (m.starred) S.starred.add(m.id);
   for (const m of messages) {
     if (!S.payloads.has(m.id)) {
       const cached = await idbGet('msgs', m.id);
@@ -679,8 +771,10 @@ async function sendSealed(conv, peer, payload) {
   await cachePayload(res.message.id, payload);
   if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
   S.lastByConv.set(conv.id, payload);
-  renderMessage(res.message, payload);
-  scrollToBottom();
+  if (S.active && S.active.id === conv.id) {
+    renderMessage(res.message, payload);
+    scrollToBottom();
+  }
   return res.message;
 }
 
@@ -721,8 +815,10 @@ async function sendEncrypted(conv, payload) {
   await cachePayload(res.message.id, payload);
   if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
   S.lastByConv.set(conv.id, payload);
-  renderMessage(res.message, payload);
-  scrollToBottom();
+  if (S.active && S.active.id === conv.id) {
+    renderMessage(res.message, payload);
+    scrollToBottom();
+  }
   return res.message;
 }
 
@@ -1020,6 +1116,12 @@ async function receiveMessage(msg, opts = {}) {
   if (msg.kind === 'session-request') return onSessionRequest(msg);
   if (S.rendered.has(msg.id)) return null;
 
+  if (msg.deleted) {
+    S.payloads.delete(msg.id);
+    idbDel('msgs', msg.id).catch(() => {});
+    if (opts.render !== false) renderMessage(msg, null);
+    return null;
+  }
   let payload = S.payloads.get(msg.id);
   if (!payload) {
     try {
@@ -1270,25 +1372,38 @@ function renderMessage(msg, payload) {
   }
 
   const bubble = el('div', 'bubble');
-  if (!payload || payload.t === 'error') {
+  if (msg.deleted) {
+    bubble.classList.add('deleted');
+    bubble.innerHTML = ICON('ban', 'ico sm');
+    bubble.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+    node.dataset.deleted = '1';
+  } else if (!payload || payload.t === 'error') {
     bubble.classList.add('cipher-note');
     bubble.textContent = 'رسالة مشفّرة — ' + (payload ? payload.text : 'مستنية المفتاح');
   } else if (payload.t === 'text') {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
+    if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
     bubble.append(el('span', 'text', payload.text));
   } else if (payload.t === 'voice') {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
+    if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
     bubble.append(renderVoice(payload));
   } else if (payload.t === 'file') {
     if (payload.replyTo) bubble.append(quoteNode(payload.replyTo));
+    if (payload.forwarded) bubble.append(el('div', 'fwd-label', '↪ محوّلة'));
     bubble.append(renderFile(payload));
   } else {
     bubble.textContent = '—';
   }
 
   const meta = el('span', 'msg-meta');
+  if (S.starred.has(msg.id)) {
+    const s = el('span', 'tick star');
+    s.innerHTML = ICON('star', 'ico sm');
+    meta.append(s);
+  }
   meta.append(el('span', null, fmtTime(msg.createdAt)));
-  if (mine) {
+  if (mine && !msg.deleted) {
     const tick = el('span', 'tick', '✓');
     if (S.receipts.get(msg.id) && S.receipts.get(msg.id).size) { tick.textContent = '✓✓'; tick.classList.add('read'); }
     meta.append(tick);
@@ -1323,6 +1438,7 @@ function renderMessage(msg, payload) {
   S.rendered.add(msg.id);
   if (payload && payload.t !== 'reaction') S.lastByConv.set(msg.convId, payload);
   paintReactions(msg.id);
+  attachMsgGestures(node, msg, payload);
 }
 function renderVoice(payload) {
   const wrap = el('div', 'voice');
@@ -1522,6 +1638,9 @@ function clearReply() {
 
 $('#btn-reply-cancel').addEventListener('click', clearReply);
 
+const chatMenuBtn = $('#btn-chat-menu');
+if (chatMenuBtn) chatMenuBtn.addEventListener('click', openChatMenu);
+
 const EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
 function reactionsFor(msgId) {
@@ -1590,10 +1709,363 @@ function openEmojiPop(msgId, anchor) {
 function notifyIncoming(msg, payload) {
   if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
   const conv = S.convs.find((c) => c.id === msg.convId);
+  if (conv && conv.mutedUntil && (conv.mutedUntil < 0 || conv.mutedUntil > Date.now())) return;
   const title = conv ? convTitle(conv) : 'DARK';
   try {
     new Notification(title, { body: String(payload.text || '').slice(0, 120), tag: msg.convId });
   } catch { /* some browsers refuse without a service worker */ }
+}
+
+/* ================= قائمة الرسالة (ضغط مطوّل) ================= */
+
+function paintDeleted(node, mine) {
+  if (!node) return;
+  const bubble = node.querySelector('.bubble');
+  if (!bubble) return;
+  bubble.innerHTML = '';
+  bubble.classList.remove('cipher-note');
+  bubble.classList.add('deleted');
+  bubble.innerHTML = ICON('ban', 'ico sm');
+  bubble.append(el('span', 'text', mine ? 'أنت حذفت هذه الرسالة' : 'تم حذف هذه الرسالة'));
+  node.dataset.deleted = '1';
+}
+
+/** ورقة سفلية عامة: أزرار بأيقونات، أو صف إيموجي للتفاعل. */
+function openSheet(items) {
+  document.querySelectorAll('.msg-menu').forEach((n) => n.remove());
+  const sheet = el('div', 'msg-menu');
+  for (const it of items) {
+    if (it.reacts) {
+      const row = el('div', 'mm-reacts');
+      for (const emo of EMOJIS) {
+        const b = el('button', 'mm-emo', emo);
+        b.addEventListener('click', (ev) => { ev.stopPropagation(); sheet.remove(); it.reacts(emo); });
+        row.append(b);
+      }
+      sheet.append(row);
+      continue;
+    }
+    const b = el('button', 'mm-item' + (it.danger ? ' danger' : ''));
+    if (it.icon) b.innerHTML = ICON(it.icon, 'ico sm');
+    b.append(el('span', null, it.label));
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); sheet.remove(); it.run(); });
+    sheet.append(b);
+  }
+  document.body.append(sheet);
+  requestAnimationFrame(() => sheet.classList.add('open'));
+  setTimeout(() => document.addEventListener('pointerdown', function off(ev) {
+    if (!sheet.contains(ev.target)) { sheet.remove(); document.removeEventListener('pointerdown', off); }
+  }), 0);
+  return sheet;
+}
+
+/** ضغط مطوّل يفتح القائمة، والسحب لليمين يرد على الرسالة. */
+function attachMsgGestures(node, msg, payload) {
+  let timer = null;
+  let startX = 0;
+  let startY = 0;
+  let swiped = false;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  node.addEventListener('pointerdown', (e) => {
+    if (e.button && e.button !== 0) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    swiped = false;
+    clear();
+    timer = setTimeout(() => { timer = null; openMsgMenu(msg, payload); }, 480);
+  });
+  node.addEventListener('pointermove', (e) => {
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (Math.abs(dy) > 16) { clear(); return; }
+    if (!e.pointerType || e.pointerType === 'touch' || e.pointerType === 'pen') {
+      if (dx > 52 && !swiped) {
+        swiped = true;
+        clear();
+        startReply(msg, payload);
+        if (navigator.vibrate) navigator.vibrate(12);
+      }
+      if (dx > 8) node.style.transform = 'translateX(' + Math.min(dx, 64) + 'px)';
+    }
+  });
+  const end = () => { clear(); node.style.transform = ''; };
+  node.addEventListener('pointerup', end);
+  node.addEventListener('pointercancel', end);
+  node.addEventListener('pointerleave', end);
+  node.addEventListener('contextmenu', (e) => { e.preventDefault(); openMsgMenu(msg, payload); });
+}
+
+function openMsgMenu(msg, payload) {
+  const mine = msg.senderId === S.me.id;
+  const items = [];
+  items.push({
+    reacts: (emo) => {
+      const map = reactionsFor(msg.id);
+      toggleReaction(msg.id, emo, !!(map.get(emo) && map.get(emo).has(S.me.id)));
+    },
+  });
+  if (!msg.deleted) items.push({ label: 'رد', icon: 'reply', run: () => startReply(msg, payload) });
+  if (payload && payload.t === 'text') {
+    items.push({
+      label: 'نسخ',
+      icon: 'copy',
+      run: () => navigator.clipboard.writeText(payload.text).then(() => toast('اتنسخت')).catch(() => toast('مش قادر أنسخ', true)),
+    });
+  }
+  if (payload && !msg.deleted) items.push({ label: 'تحويل', icon: 'forward', run: () => openForward(msg, payload) });
+  items.push({
+    label: S.starred.has(msg.id) ? 'إزالة النجمة' : 'تمييز بنجمة',
+    icon: 'star',
+    run: () => toggleStar(msg.id, !S.starred.has(msg.id)),
+  });
+  items.push({ label: 'معلومات', icon: 'info', run: () => openMsgInfo(msg) });
+  items.push({ label: 'حذف', icon: 'trash', danger: true, run: () => askDelete(msg, payload) });
+  openSheet(items);
+}
+
+function askDelete(msg, payload) {
+  const mine = msg.senderId === S.me.id;
+  const items = [{ label: 'حذف من عندي', icon: 'trash', run: () => deleteForMe(msg) }];
+  if (mine && !msg.deleted) {
+    items.push({ label: 'حذف للجميع', icon: 'trash', danger: true, run: () => deleteForAll(msg, payload) });
+  }
+  openSheet(items);
+}
+
+async function deleteForMe(msg) {
+  try {
+    await api('/api/messages/' + msg.id + '/delete', { method: 'POST', body: { scope: 'me' } });
+    const node = document.querySelector('[data-msg="' + msg.id + '"]');
+    if (node) node.remove();
+    S.payloads.delete(msg.id);
+    idbDel('msgs', msg.id).catch(() => {});
+    toast('اتحذفت من عندك');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteForAll(msg, payload) {
+  try {
+    await api('/api/messages/' + msg.id + '/delete', {
+      method: 'POST',
+      body: { scope: 'all', fileId: payload && payload.fileId },
+    });
+    paintDeleted(document.querySelector('[data-msg="' + msg.id + '"]'), true);
+    S.payloads.delete(msg.id);
+    idbDel('msgs', msg.id).catch(() => {});
+    toast('اتحذفت للجميع');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function toggleStar(msgId, on) {
+  try {
+    await api('/api/messages/' + msgId + '/star', { method: 'POST', body: { on } });
+    if (on) S.starred.add(msgId); else S.starred.delete(msgId);
+    const node = document.querySelector('[data-msg="' + msgId + '"] .msg-meta');
+    if (node) {
+      const existing = node.querySelector('.star');
+      if (on && !existing) {
+        const s = el('span', 'tick star');
+        s.innerHTML = ICON('star', 'ico sm');
+        node.insertBefore(s, node.firstChild);
+      } else if (!on && existing) existing.remove();
+    }
+    toast(on ? 'اتميزت بنجمة' : 'شلنا النجمة');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function openMsgInfo(msg) {
+  try {
+    const info = await api('/api/messages/' + msg.id + '/info');
+    openModal((body) => {
+      body.append(el('h3', null, 'معلومات الرسالة'));
+      body.append(el('p', 'sub', 'اتبعتت ' + new Date(info.message.createdAt).toLocaleString('ar-EG')));
+      if (info.message.deleted) body.append(el('p', 'muted small', 'الرسالة دي محذوفة للجميع.'));
+      const list = el('div', 'info-list');
+      if (!info.members.length) list.append(el('p', 'muted small', 'مفيش حد تاني في المحادثة.'));
+      for (const m of info.members) {
+        const row = el('div', 'info-row');
+        row.append(el('div', 'avatar sm', initials(m.displayName)));
+        const txt = el('div', 'info-text');
+        txt.append(el('strong', null, m.displayName));
+        txt.append(el('span', 'muted small', m.readAt ? 'قرأها ' + new Date(m.readAt).toLocaleString('ar-EG') : (m.online ? 'متصل — لسه مقراهاش' : 'وصلت — لسه مقراهاش')));
+        row.append(txt);
+        list.append(row);
+      }
+      body.append(list);
+      const close = el('button', 'btn ghost full', 'تمام');
+      close.addEventListener('click', closeModal);
+      body.append(close);
+    });
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------- تحويل ---------- */
+
+function openForward(payload) {
+  const convs = S.convs.filter((c) => !S.active || c.id !== S.active.id);
+  openModal((body) => {
+    body.append(el('h3', null, 'تحويل إلى'));
+    if (!convs.length) body.append(el('p', 'muted small', 'مفيش محادثة تانية لسه.'));
+    for (const conv of convs) {
+      const row = el('div', 'conv');
+      const av = el('div', 'avatar', initials(convTitle(conv)));
+      const b = el('div', 'conv-body');
+      b.append(el('strong', null, convTitle(conv)));
+      row.append(av, b);
+      row.addEventListener('click', () => doForward(payload, conv));
+      body.append(row);
+    }
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(cancel);
+  });
+}
+
+async function doForward(payload, conv) {
+  closeModal();
+  const base = { forwarded: true, at: Date.now(), burn: false, ttl: 0 };
+  try {
+    if (payload.t === 'text') {
+      await sendEncrypted(conv, { t: 'text', text: payload.text, ...base });
+    } else {
+      toast('بنعيد تشفير الملف…');
+      const res = await fetch('/api/files/' + payload.fileId, { headers: { authorization: 'Bearer ' + S.token } });
+      if (!res.ok) throw new Error('تعذر تحميل الملف');
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const plain = await C.decryptFile(payload.key, payload.iv, C.b64(bytes));
+      const enc = await C.encryptFile(plain);
+      const ctBytes = C.ub64(enc.ctB64);
+      const { id } = await api('/api/files?convId=' + encodeURIComponent(conv.id), { method: 'POST', raw: ctBytes, body: ctBytes });
+      await sendEncrypted(conv, { ...payload, fileId: id, key: enc.keyB64, iv: enc.iv, replyTo: undefined, ...base });
+    }
+    toast('اتحولت');
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------- خلفيات المحادثة ---------- */
+
+const WALLPAPERS = [
+  ['', 'افتراضي'], ['g1', 'أخضر ليلي'], ['g2', 'بني صحراوي'], ['g3', 'أزرق عميق'],
+  ['g4', 'بنفسجي'], ['g5', 'رمادي'], ['g6', 'وردي هادي'],
+];
+
+function applyWallpaper(conv) {
+  const box = $('#messages');
+  if (!box) return;
+  box.className = 'messages' + (conv && conv.wallpaper ? ' wall-' + conv.wallpaper : '');
+}
+
+function openWallpaperPicker(conv) {
+  openModal((body) => {
+    body.append(el('h3', null, 'خلفية المحادثة'));
+    const grid = el('div', 'wall-grid');
+    for (const [key, label] of WALLPAPERS) {
+      const cell = el('button', 'wall-cell' + (key ? ' wall-' + key : '') + ((conv.wallpaper || '') === key ? ' selected' : ''), label);
+      cell.addEventListener('click', async () => {
+        await setConvState(conv, { wallpaper: key || null });
+        applyWallpaper(conv);
+        closeModal();
+      });
+      grid.append(cell);
+    }
+    body.append(grid);
+    const cancel = el('button', 'btn ghost full', 'إلغاء');
+    cancel.addEventListener('click', closeModal);
+    body.append(cancel);
+  });
+}
+
+/* ---------- حالة المحادثة: تثبيت / أرشفة / كتم / مسح ---------- */
+
+async function setConvState(conv, patch) {
+  try {
+    const { state } = await api('/api/conversations/' + encodeURIComponent(conv.id) + '/state', { method: 'POST', body: patch });
+    Object.assign(conv, state);
+    if (S.active && S.active.id === conv.id) Object.assign(S.active, state);
+    renderConvList();
+    if (patch.pinned !== undefined) toast(patch.pinned ? 'اتثبتت' : 'اتشالت من المثبتة');
+    if (patch.archived !== undefined) toast(patch.archived ? 'اتأرشفت' : 'خرجت من المؤرشفة');
+    if (patch.mutedUntil !== undefined) toast(state.mutedUntil ? 'الإشعارات مكتومة' : 'الإشعارات رجعت');
+  } catch (e) { toast(e.message, true); }
+}
+
+function openMuteMenu(conv) {
+  const muted = conv.mutedUntil && (conv.mutedUntil < 0 || conv.mutedUntil > Date.now());
+  openSheet([
+    { label: 'كتم 8 ساعات', icon: 'bell-off', run: () => setConvState(conv, { mutedUntil: Date.now() + 8 * 3600 * 1000 }) },
+    { label: 'كتم أسبوع', icon: 'bell-off', run: () => setConvState(conv, { mutedUntil: Date.now() + 7 * 24 * 3600 * 1000 }) },
+    { label: 'كتم دائم', icon: 'bell-off', run: () => setConvState(conv, { mutedUntil: -1 }) },
+    ...(muted ? [{ label: 'إلغاء الكتم', icon: 'bell', run: () => setConvState(conv, { mutedUntil: 0 }) }] : []),
+  ]);
+}
+
+function openChatMenu() {
+  const conv = S.active;
+  if (!conv) return;
+  const muted = conv.mutedUntil && (conv.mutedUntil < 0 || conv.mutedUntil > Date.now());
+  openSheet([
+    { label: muted ? 'الكتم' : 'كتم الإشعارات', icon: 'bell', run: () => openMuteMenu(conv) },
+    { label: conv.archived ? 'إلغاء الأرشفة' : 'أرشفة المحادثة', icon: 'archive', run: () => setConvState(conv, { archived: !conv.archived }) },
+    { label: conv.pinned ? 'إلغاء التثبيت' : 'تثبيت المحادثة', icon: 'pin', run: () => setConvState(conv, { pinned: !conv.pinned }) },
+    { label: 'الخلفية', icon: 'image', run: () => openWallpaperPicker(conv) },
+    { label: 'الرسائل المميزة', icon: 'star', run: () => openStarred(conv) },
+    { label: 'مسح المحادثة', icon: 'trash', danger: true, run: () => confirmClear(conv) },
+  ]);
+}
+
+function openConvMenu(conv) {
+  const muted = conv.mutedUntil && (conv.mutedUntil < 0 || conv.mutedUntil > Date.now());
+  openSheet([
+    { label: conv.pinned ? 'إلغاء التثبيت' : 'تثبيت', icon: 'pin', run: () => setConvState(conv, { pinned: !conv.pinned }) },
+    { label: conv.archived ? 'إلغاء الأرشفة' : 'أرشفة', icon: 'archive', run: () => setConvState(conv, { archived: !conv.archived }) },
+    { label: muted ? 'إلغاء الكتم' : 'كتم', icon: 'bell', run: () => openMuteMenu(conv) },
+    { label: 'مسح المحادثة', icon: 'trash', danger: true, run: () => confirmClear(conv) },
+  ]);
+}
+
+function confirmClear(conv) {
+  openModal((body) => {
+    body.append(el('h3', null, 'مسح المحادثة؟'));
+    body.append(el('p', 'sub', 'هتتشال من عندك إنت بس، والطرف التاني بيفضل عنده نسخته. لما الطرفين يمسحوا، السيرفر بيمسح النسخ المشفرة خلاص.'));
+    const yes = el('button', 'btn danger full', 'امسح');
+    yes.addEventListener('click', async () => {
+      try {
+        await api('/api/conversations/' + encodeURIComponent(conv.id) + '/clear', { method: 'POST', body: {} });
+        if (S.active && S.active.id === conv.id) {
+          $('#messages').innerHTML = '';
+          S.rendered.clear();
+          S.payloads.clear();
+          S.lastByConv.delete(conv.id);
+          S.lastDay = null;
+        }
+        closeModal();
+        await refreshConvs();
+        toast('اتمسحت');
+      } catch (e) { toast(e.message, true); }
+    });
+    const no = el('button', 'btn ghost full', 'إلغاء');
+    no.addEventListener('click', closeModal);
+    body.append(yes, no);
+  });
+}
+
+function openStarred(conv) {
+  const ids = [...S.starred];
+  openModal((body) => {
+    body.append(el('h3', null, 'الرسائل المميزة'));
+    if (!ids.length) body.append(el('p', 'muted small', 'مفيش رسائل مميزة بنجمة لسه. اضغط مطوّل على أي رسالة واختار «تمييز بنجمة».'));
+    for (const id of ids) {
+      const p = S.payloads.get(id);
+      if (!p) continue;
+      const row = el('div', 'star-row');
+      row.append(el('div', 'muted small', p.t === 'text' ? String(p.text || '').slice(0, 90) : p.t === 'voice' ? '🎤 رسالة صوتية' : '📎 ' + (p.name || 'ملف')));
+      row.addEventListener('click', () => { closeModal(); scrollToMsg(id); });
+      body.append(row);
+    }
+    const close = el('button', 'btn ghost full', 'تمام');
+    close.addEventListener('click', closeModal);
+    body.append(close);
+  });
 }
 
 /* ---------- بحث ---------- */

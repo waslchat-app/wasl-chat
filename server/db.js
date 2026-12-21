@@ -63,9 +63,33 @@ const REST_TABLE = (bigint, blob) => `
       sig TEXT,
       created_at ${bigint} NOT NULL,
       expires_at ${bigint},
-      burned INTEGER NOT NULL DEFAULT 0
+      burned INTEGER NOT NULL DEFAULT 0,
+      deleted_at ${bigint},
+      deleted_by TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conv_id, seq);
+    CREATE TABLE IF NOT EXISTS message_deletions (
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      ts ${bigint} NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS conv_state (
+      conv_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      cleared_at ${bigint} NOT NULL DEFAULT 0,
+      archived INTEGER NOT NULL DEFAULT 0,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      muted_until ${bigint} NOT NULL DEFAULT 0,
+      wallpaper TEXT,
+      PRIMARY KEY (conv_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS starred (
+      message_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      ts ${bigint} NOT NULL,
+      PRIMARY KEY (message_id, user_id)
+    );
     CREATE TABLE IF NOT EXISTS receipts (
       message_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
@@ -129,6 +153,9 @@ async function migrateSqlite(driver) {
   if (!(await cols('sessions')).includes('expires_at')) {
     await driver.exec('ALTER TABLE sessions ADD COLUMN expires_at BIGINT NOT NULL DEFAULT 0');
   }
+  const mcols = await cols('messages');
+  if (!mcols.includes('deleted_at')) await driver.exec('ALTER TABLE messages ADD COLUMN deleted_at BIGINT');
+  if (!mcols.includes('deleted_by')) await driver.exec('ALTER TABLE messages ADD COLUMN deleted_by TEXT');
   await driver.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email)');
 }
 
@@ -141,6 +168,8 @@ async function migratePostgres(driver) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen_at BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE users ALTER COLUMN username DROP NOT NULL;
     ALTER TABLE sessions ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_by TEXT;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users (email);
   `);
 }

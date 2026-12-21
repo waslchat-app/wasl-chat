@@ -453,6 +453,70 @@ async function main() {
   const after = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
   check('السيرفر مسح الرسالة المؤقتة بعد انتهاء وقتها', !after.messages.some((m) => m.id === (ttlMsg && ttlMsg.message.id)));
 
+  /* ---------- 9b. حذف الرسائل والمسح والأرشفة ---------- */
+  const delText = 'رسالة هتتحذف للجميع ' + tag;
+  await saad.sendDirect(nourPub, conv.id, { t: 'text', text: delText, at: Date.now() });
+  await nour.sync(conv.id);
+  const delMsg = nour.decrypted.find((g) => g.payload && g.payload.text === delText);
+  check('رسالة الحذف وصلت للطرف التاني', !!delMsg);
+
+  let strangerDelete = false;
+  try {
+    await nour.api(`/api/messages/${delMsg.message.id}/delete`, { method: 'POST', body: { scope: 'all' } });
+  } catch (e) { strangerDelete = /403/.test(e.message); }
+  check('مش مسموح للطرف التاني يحذف رسالة مش بتاعته للجميع', strangerDelete);
+
+  await saad.api(`/api/messages/${delMsg.message.id}/delete`, { method: 'POST', body: { scope: 'all' } });
+  const saadAfterDel = await saad.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  const nourAfterDel = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  const sRow = saadAfterDel.messages.find((m) => m.id === delMsg.message.id);
+  const nRow = nourAfterDel.messages.find((m) => m.id === delMsg.message.id);
+  check('بعد الحذف للجميع السيرفر بيرجّع علامة محذوفة', !!(sRow && sRow.deleted && !sRow.ct), JSON.stringify(sRow && { d: sRow.deleted, ct: sRow.ct }));
+  check('الطرف التاني بيشوف نفس العلامة (مش النص)', !!(nRow && nRow.deleted && !nRow.ct));
+  const delAgain = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('الرسالة المحذوفة مش بترجع في catch-up', !!(delAgain.messages.find((m) => m.id === delMsg.message.id) || {}).deleted);
+
+  const mineText = 'دي هتتحذف من عند سعد بس ' + tag;
+  await nour.sendDirect(saadPub, conv.id, { t: 'text', text: mineText, at: Date.now() });
+  await saad.sync(conv.id);
+  const mineMsg = saad.decrypted.find((g) => g.payload && g.payload.text === mineText);
+  check('الرسالة التانية وصلت لسعد', !!mineMsg);
+  await saad.api(`/api/messages/${mineMsg.message.id}/delete`, { method: 'POST', body: { scope: 'me' } });
+  const saadMine = await saad.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  const nourMine = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('الحذف من عندي بيشيلها من سعد', !saadMine.messages.some((m) => m.id === mineMsg.message.id));
+  check('الحذف من عندي بيسيب نسخة الطرف التاني زي ما هي', nourMine.messages.some((m) => m.id === mineMsg.message.id && m.ct));
+  const saadMineAgain = await saad.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('المحذوفة من عندي مش بترجع بعد إعادة التحميل', !saadMineAgain.messages.some((m) => m.id === mineMsg.message.id));
+
+  await nour.api(`/api/conversations/${conv.id}/state`, { method: 'POST', body: { pinned: true, mutedUntil: -1, wallpaper: 'g3' } });
+  const nourConvs = await nour.api('/api/conversations');
+  const nourView = nourConvs.conversations.find((c) => c.id === conv.id);
+  check('التثبيت والكتم والخلفية اتحفظوا للمستخدم', nourView.pinned === true && nourView.mutedUntil === -1 && nourView.wallpaper === 'g3', JSON.stringify({ p: nourView.pinned, m: nourView.mutedUntil, w: nourView.wallpaper }));
+  const saadConvs = await saad.api('/api/conversations');
+  const saadView = saadConvs.conversations.find((c) => c.id === conv.id);
+  check('حالة سعد مش اتأثرت بحالة نور', saadView.pinned === false && saadView.wallpaper === null);
+
+  await saad.api(`/api/messages/${mineMsg.message.id}/star`, { method: 'POST', body: { on: true } });
+  const nourStar = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('النجمة خاصة بصاحبها', nourStar.messages.every((m) => m.starred !== true));
+
+  const infoText = 'رسالة للمعلومات ' + tag;
+  await saad.sendDirect(nourPub, conv.id, { t: 'text', text: infoText, at: Date.now() });
+  await nour.sync(conv.id);
+  const infoMsg = nour.decrypted.find((g) => g.payload && g.payload.text === infoText);
+  await nour.api('/api/read', { method: 'POST', body: { convId: conv.id, messageIds: [infoMsg.message.id] } });
+  const info = await saad.api(`/api/messages/${infoMsg.message.id}/info`);
+  check('معلومات الرسالة بترجّع الأعضاء ووقت القراءة', info.members.length >= 1 && info.members.some((m) => m.id === nour.me.id && m.readAt), JSON.stringify(info.members));
+
+  await nour.api(`/api/conversations/${conv.id}/clear`, { method: 'POST', body: {} });
+  const nourCleared = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  const saadStill = await saad.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('مسح المحادثة بيفضيها عند اللي مسح', nourCleared.messages.length === 0, String(nourCleared.messages.length));
+  check('مسح المحادثة مبيأثرش على الطرف التاني', saadStill.messages.length > 0, String(saadStill.messages.length));
+  const nourClearedAgain = await nour.api('/api/messages?convId=' + encodeURIComponent(conv.id));
+  check('المحادثة الممسوحة بتفضل ممسوحة بعد إعادة التحميل', nourClearedAgain.messages.length === 0);
+
   /* ---------- 12. المالك admin1 ولوحة التحكم ---------- */
   const owner = await new Client('المالك').register(`owner_${tag}@test.local`, 'admin1');
   check('أول حساب اسمه admin1 بقى مالك التطبيق', owner.owner === true && owner.me.role === 'owner', JSON.stringify(owner.me));

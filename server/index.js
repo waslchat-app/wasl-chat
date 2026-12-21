@@ -203,18 +203,40 @@ function directoryUser(row) {
 }
 
 function serializeMessage(row) {
+  const deleted = Number(row.deleted_at || 0) > 0;
   return {
     id: row.id,
     convId: row.conv_id,
     senderId: row.sender_id,
     kind: row.kind,
-    header: JSON.parse(row.header),
-    iv: row.iv,
-    ct: b64(row.ct),
-    sig: row.sig,
+    header: deleted ? null : JSON.parse(row.header),
+    iv: deleted ? null : row.iv,
+    ct: deleted ? null : b64(row.ct),
+    sig: deleted ? null : row.sig,
     createdAt: Number(row.created_at),
     expiresAt: row.expires_at ? Number(row.expires_at) : null,
+    deleted,
+    deletedAt: deleted ? Number(row.deleted_at) : null,
+    deletedBy: deleted ? row.deleted_by : null,
   };
+}
+
+/* per-user, per-conversation state: cleared / archived / pinned / muted */
+async function convState(convId, userId) {
+  const row = await db.prepare('SELECT * FROM conv_state WHERE conv_id = ? AND user_id = ?').get(convId, userId);
+  return row || {
+    conv_id: convId, user_id: userId, cleared_at: 0, archived: 0, pinned: 0, muted_until: 0, wallpaper: null,
+  };
+}
+
+async function saveConvState(convId, userId, next) {
+  await db.prepare(
+    `INSERT INTO conv_state (conv_id, user_id, cleared_at, archived, pinned, muted_until, wallpaper)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (conv_id, user_id) DO UPDATE SET
+       cleared_at = excluded.cleared_at, archived = excluded.archived, pinned = excluded.pinned,
+       muted_until = excluded.muted_until, wallpaper = excluded.wallpaper`,
+  ).run(convId, userId, Number(next.cleared_at || 0), Number(next.archived || 0), Number(next.pinned || 0), Number(next.muted_until || 0), next.wallpaper || null);
 }
 
 async function conversationView(convId, viewerId) {
@@ -227,13 +249,21 @@ async function conversationView(convId, viewerId) {
         WHERE m.conv_id = ?`,
     )
     .all(convId);
-  const last = await db
-    .prepare('SELECT * FROM messages WHERE conv_id = ? ORDER BY seq DESC LIMIT 1')
-    .get(convId);
   const mine = members.find((m) => m.id === viewerId);
+  const st = await convState(convId, viewerId);
+  const cleared = Number(st.cleared_at || 0);
+  const notHidden = `NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id AND d.user_id = ?)`;
+  const last = await db
+    .prepare(
+      `SELECT m.* FROM messages m WHERE m.conv_id = ? AND m.burned = 0 AND m.created_at > ? AND ${notHidden}
+        ORDER BY m.seq DESC LIMIT 1`,
+    )
+    .get(convId, cleared, viewerId);
   const unread = await db
-    .prepare('SELECT COUNT(*) AS n FROM messages WHERE conv_id = ? AND sender_id != ? AND created_at > ?')
-    .get(convId, viewerId, mine ? Number(mine.last_read_at) : 0);
+    .prepare(
+      `SELECT COUNT(*) AS n FROM messages m WHERE m.conv_id = ? AND m.sender_id != ? AND m.created_at > ? AND ${notHidden}`,
+    )
+    .get(convId, viewerId, Math.max(Number((mine && mine.last_read_at) || 0), cleared), viewerId);
   return {
     id: conv.id,
     type: conv.type,
@@ -250,7 +280,21 @@ async function conversationView(convId, viewerId) {
       online: isOnline(m.id),
     })),
     lastMessageAt: last ? Number(last.created_at) : Number(conv.created_at),
+    lastMessage: last
+      ? {
+        id: last.id,
+        senderId: last.sender_id,
+        kind: last.kind,
+        createdAt: Number(last.created_at),
+        deleted: Number(last.deleted_at || 0) > 0,
+      }
+      : null,
     unread: Number(unread.n),
+    archived: Number(st.archived || 0) === 1,
+    pinned: Number(st.pinned || 0) === 1,
+    mutedUntil: Number(st.muted_until || 0),
+    wallpaper: st.wallpaper || null,
+    clearedAt: cleared,
   };
 }
 
@@ -555,7 +599,7 @@ route('GET', '/api/conversations', async (req, res, url) => {
     const v = await conversationView(r.id, user.id);
     if (v) views.push(v);
   }
-  views.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+  views.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.lastMessageAt - a.lastMessageAt));
   json(res, 200, { conversations: views });
 });
 
@@ -651,16 +695,34 @@ route('GET', '/api/messages', async (req, res, url) => {
   if (!convId) return json(res, 400, { error: 'convId مطلوب' });
   if (!(await convMembers(convId)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
   const limit = Math.min(Number(url.searchParams.get('limit') || 200), 500);
+  const st = await convState(convId, user.id);
   const rows = await db
-    .prepare('SELECT * FROM messages WHERE conv_id = ? AND burned = 0 ORDER BY seq ASC LIMIT ?')
-    .all(convId, limit);
+    .prepare(
+      `SELECT m.* FROM messages m
+        WHERE m.conv_id = ? AND m.burned = 0 AND m.created_at > ?
+          AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id AND d.user_id = ?)
+        ORDER BY m.seq ASC LIMIT ?`,
+    )
+    .all(convId, Number(st.cleared_at || 0), user.id, limit);
   const receipts = await db
     .prepare(
       `SELECT r.message_id, r.user_id, r.ts FROM receipts r
          JOIN messages m ON m.id = r.message_id WHERE m.conv_id = ?`,
     )
     .all(convId);
-  json(res, 200, { messages: rows.map(serializeMessage), receipts });
+  const starRows = await db.prepare('SELECT message_id FROM starred WHERE user_id = ?').all(user.id);
+  const stars = new Set(starRows.map((r) => r.message_id));
+  json(res, 200, {
+    messages: rows.map((r) => ({ ...serializeMessage(r), starred: stars.has(r.id) })),
+    receipts,
+    clearedAt: Number(st.cleared_at || 0),
+    state: {
+      archived: Number(st.archived || 0) === 1,
+      pinned: Number(st.pinned || 0) === 1,
+      mutedUntil: Number(st.muted_until || 0),
+      wallpaper: st.wallpaper || null,
+    },
+  });
 });
 
 route('POST', '/api/read', async (req, res, url) => {
@@ -688,6 +750,142 @@ route('POST', '/api/messages/:messageId/burn', async (req, res, url, params) => 
   await db.prepare('UPDATE messages SET burned = 1, ct = NULL WHERE id = ?').run(row.id);
   await pushConv(row.conv_id, { type: 'burn', messageId: row.id, convId: row.conv_id }, null);
   json(res, 200, { ok: true });
+});
+
+/* ---- حذف الرسائل: من عندي / للجميع ---- */
+route('POST', '/api/messages/:messageId/delete', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(params.messageId);
+  if (!row) return json(res, 404, { error: 'لا توجد رسالة' });
+  if (!(await convMembers(row.conv_id)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  const body = await readJson(req);
+  const scope = String(body.scope || 'me');
+
+  if (scope === 'all') {
+    // Only the author can recall a message, and only the ciphertext goes:
+    // the row stays as a tombstone so every device shows the placeholder.
+    if (row.sender_id !== user.id) return json(res, 403, { error: 'مسموح لصاحب الرسالة بس' });
+    if (Number(row.deleted_at || 0) > 0) return json(res, 200, { ok: true, alreadyDeleted: true });
+    const ts = now();
+    await db.prepare('UPDATE messages SET deleted_at = ?, deleted_by = ?, ct = NULL, iv = NULL, sig = NULL WHERE id = ?')
+      .run(ts, user.id, row.id);
+    await db.prepare('DELETE FROM receipts WHERE message_id = ?').run(row.id);
+    if (body.fileId) {
+      await db.prepare('DELETE FROM files WHERE id = ? AND owner_id = ?').run(String(body.fileId), user.id);
+    }
+    await pushConv(row.conv_id, { type: 'delete', convId: row.conv_id, messageId: row.id, by: user.id, at: ts }, null);
+    return json(res, 200, { ok: true, messageId: row.id });
+  }
+
+  // Delete for me: the server remembers the hide, so it stays gone on every
+  // device this account signs in from. The other side keeps its copy.
+  await db.prepare('INSERT INTO message_deletions (message_id, user_id, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+    .run(row.id, user.id, now());
+  push(user.id, { type: 'delete-for-me', convId: row.conv_id, messageId: row.id });
+  json(res, 200, { ok: true, messageId: row.id });
+});
+
+/* ---- معلومات الرسالة: مين قرأها وامتى ---- */
+route('GET', '/api/messages/:messageId/info', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(params.messageId);
+  if (!row) return json(res, 404, { error: 'لا توجد رسالة' });
+  if (!(await convMembers(row.conv_id)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  const receipts = await db.prepare('SELECT user_id, ts FROM receipts WHERE message_id = ?').all(row.id);
+  const read = new Map(receipts.map((r) => [r.user_id, Number(r.ts)]));
+  const members = await db
+    .prepare(
+      `SELECT u.id, u.display_name FROM conversation_members m JOIN users u ON u.id = m.user_id WHERE m.conv_id = ?`,
+    )
+    .all(row.conv_id);
+  json(res, 200, {
+    message: {
+      id: row.id,
+      convId: row.conv_id,
+      senderId: row.sender_id,
+      kind: row.kind,
+      createdAt: Number(row.created_at),
+      deleted: Number(row.deleted_at || 0) > 0,
+    },
+    members: members
+      .filter((m) => m.id !== row.sender_id)
+      .map((m) => ({
+        id: m.id,
+        displayName: m.display_name,
+        readAt: read.get(m.id) || null,
+        online: isOnline(m.id),
+      })),
+  });
+});
+
+/* ---- نجمة على الرسالة (لكل حساب) ---- */
+route('POST', '/api/messages/:messageId/star', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const row = await db.prepare('SELECT * FROM messages WHERE id = ?').get(params.messageId);
+  if (!row) return json(res, 404, { error: 'لا توجد رسالة' });
+  if (!(await convMembers(row.conv_id)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  const body = await readJson(req);
+  const on = body.on !== false;
+  if (on) {
+    await db.prepare('INSERT INTO starred (message_id, user_id, ts) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+      .run(row.id, user.id, now());
+  } else {
+    await db.prepare('DELETE FROM starred WHERE message_id = ? AND user_id = ?').run(row.id, user.id);
+  }
+  json(res, 200, { ok: true, starred: on });
+});
+
+/* ---- مسح المحادثة من عندي ---- */
+route('POST', '/api/conversations/:convId/clear', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const convId = params.convId;
+  if (!(await convMembers(convId)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  const ts = now();
+  const st = await convState(convId, user.id);
+  await saveConvState(convId, user.id, { ...st, cleared_at: ts });
+  // Real removal once nobody in the conversation still needs the ciphertext:
+  // every member has cleared past it (or recalled it).
+  const states = await db.prepare('SELECT cleared_at FROM conv_state WHERE conv_id = ?').all(convId);
+  const members = await convMembers(convId);
+  if (states.length >= members.length) {
+    const minCleared = Math.min(...states.map((s) => Number(s.cleared_at || 0)));
+    if (minCleared > 0) {
+      await db.prepare('DELETE FROM messages WHERE conv_id = ? AND created_at <= ? AND deleted_at IS NOT NULL').run(convId, minCleared);
+      await db.prepare('DELETE FROM messages WHERE conv_id = ? AND created_at <= ?').run(convId, minCleared);
+    }
+  }
+  push(user.id, { type: 'clear', convId, clearedAt: ts });
+  json(res, 200, { ok: true, clearedAt: ts });
+});
+
+/* ---- أرشفة / تثبيت / كتم / خلفية ---- */
+route('POST', '/api/conversations/:convId/state', async (req, res, url, params) => {
+  const user = await requireUser(req, res, url);
+  if (!user) return;
+  const convId = params.convId;
+  if (!(await convMembers(convId)).includes(user.id)) return json(res, 403, { error: 'لست عضوًا' });
+  const body = await readJson(req);
+  const cur = await convState(convId, user.id);
+  const next = {
+    cleared_at: Number(cur.cleared_at || 0),
+    archived: body.archived === undefined ? Number(cur.archived || 0) : (body.archived ? 1 : 0),
+    pinned: body.pinned === undefined ? Number(cur.pinned || 0) : (body.pinned ? 1 : 0),
+    muted_until: body.mutedUntil === undefined ? Number(cur.muted_until || 0) : (Number(body.mutedUntil) || 0),
+    wallpaper: body.wallpaper === undefined ? cur.wallpaper : (body.wallpaper ? String(body.wallpaper).slice(0, 40) : null),
+  };
+  await saveConvState(convId, user.id, next);
+  const state = {
+    archived: Number(next.archived) === 1,
+    pinned: Number(next.pinned) === 1,
+    mutedUntil: Number(next.muted_until),
+    wallpaper: next.wallpaper || null,
+  };
+  push(user.id, { type: 'conv-state', convId, state });
+  json(res, 200, { state });
 });
 
 route('POST', '/api/files', async (req, res, url) => {

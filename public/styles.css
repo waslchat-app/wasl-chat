@@ -515,3 +515,116 @@ input.settings-input {
   .messages { padding: 10px 14px 8px; }
   .toasts { inset-block-end: 76px; }
 }
+
+/* ================= حذف الرسائل والقوائم ================= */
+
+.bubble.deleted {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent !important;
+  border: 1px dashed var(--line, #2a3942);
+  color: var(--muted, #8696a0);
+  font-style: italic;
+  opacity: .85;
+}
+.bubble.deleted svg { stroke: currentColor; fill: none; }
+.fwd-label {
+  font-size: 11px;
+  color: var(--muted, #8696a0);
+  margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-style: italic;
+}
+.tick.star svg { stroke: #f5c451; fill: #f5c451; }
+
+.msg-menu {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 60;
+  background: var(--panel, #111b21);
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -12px 40px rgba(0,0,0,.5);
+  padding: 10px 10px calc(14px + env(safe-area-inset-bottom));
+  transform: translateY(110%);
+  transition: transform .18s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 70vh;
+  overflow: auto;
+}
+.msg-menu.open { transform: translateY(0); }
+.mm-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text, #e9edef);
+  font: inherit;
+  font-size: 15px;
+  text-align: start;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.mm-item:active { background: rgba(255,255,255,.06); }
+.mm-item.danger { color: #f87171; }
+.mm-item svg { stroke: currentColor; fill: none; }
+.mm-reacts {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 6px 6px 12px;
+  border-bottom: 1px solid var(--line, #223);
+  margin-bottom: 6px;
+}
+.mm-emo {
+  font-size: 22px;
+  line-height: 1;
+  border: 0;
+  background: rgba(255,255,255,.05);
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  cursor: pointer;
+}
+.mm-emo:active { transform: scale(.92); }
+
+/* خلفيات المحادثة */
+.messages.wall-g1 { background: linear-gradient(160deg,#0b1f1a,#123028); }
+.messages.wall-g2 { background: linear-gradient(160deg,#241a12,#3a2a1a); }
+.messages.wall-g3 { background: linear-gradient(160deg,#0a1729,#102a45); }
+.messages.wall-g4 { background: linear-gradient(160deg,#1a1030,#2b1a4a); }
+.messages.wall-g5 { background: linear-gradient(160deg,#15181b,#23282d); }
+.messages.wall-g6 { background: linear-gradient(160deg,#2a1420,#3d1c2c); }
+.wall-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 10px 0 16px; }
+.wall-cell {
+  height: 76px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  background: var(--panel2, #182229);
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+  padding: 8px;
+}
+.wall-cell.selected { border-color: var(--accent, #00a884); }
+
+/* أرشيف / معلومات / نجوم */
+.conv.archived-row .avatar { background: var(--panel2, #182229); }
+.conv.archived-row .avatar svg { stroke: var(--muted, #8696a0); fill: none; }
+.conv-top strong svg, .conv-time svg { stroke: currentColor; fill: none; vertical-align: -2px; }
+.info-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 18px; }
+.info-row { display: flex; align-items: center; gap: 10px; }
+.info-text { display: flex; flex-direction: column; }
+.avatar.sm { width: 34px; height: 34px; font-size: 13px; }
+.star-row { padding: 10px 0; border-bottom: 1px solid var(--line, #223); cursor: pointer; }
+.btn.danger { background: #b3261e; color: #fff; border-color: transparent; }
