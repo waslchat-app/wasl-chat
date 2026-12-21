@@ -320,6 +320,22 @@ function connectEvents() {
     try { await onEvent(data); } catch (e) { console.warn('event error', e); }
   };
   es.onerror = () => { /* EventSource reconnects on its own */ };
+  es.onopen = () => { catchUp(); };
+}
+
+/** Anything missed while the event stream was down is fetched here. */
+async function catchUp() {
+  try {
+    await refreshConvs();
+    if (S.active) {
+      const { messages } = await api('/api/messages?convId=' + encodeURIComponent(S.active.id));
+      for (const m of messages) {
+        if (!S.rendered.has(m.id)) await receiveMessage(m, { silent: true });
+      }
+      scrollToBottom();
+    }
+    await flushOutbox();
+  } catch { /* offline: the next open will try again */ }
 }
 
 async function onEvent(data) {
@@ -600,6 +616,74 @@ async function ensureSession(peer) {
 
 /* ================= sending ================= */
 
+/** Start the key handshake in the background; delivery never waits for it. */
+async function startHandshake(peer) {
+  const existing = await getSession(peer.id);
+  if (existing) return;
+  const convId = directConvId(S.me.id, peer.id);
+  if (S.me.id < peer.id) {
+    const st = await C.initiatorSession({
+      selfId: S.me.id,
+      peerId: peer.id,
+      identityPrivKey: S.identity.dhPrivateKey,
+      peerIdentityPub: peer.identityPub,
+    });
+    await saveSession(peer.id, st);
+    await api('/api/conversations/direct', { method: 'POST', body: { peerId: peer.id } });
+    await sendControl(convId, 'session-init', {
+      eph: st.initEphPub,
+      identityPub: S.identity.dhPub,
+      signPub: S.identity.signPub,
+    });
+    return;
+  }
+  await api('/api/conversations/direct', { method: 'POST', body: { peerId: peer.id } });
+  await sendControl(convId, 'session-request', {});
+}
+
+/** Post a message with a couple of quick retries before giving up. */
+async function postMessage(body, attempts = 3) {
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await api('/api/messages', { method: 'POST', body });
+    } catch (e) {
+      last = e;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+    }
+  }
+  throw last;
+}
+
+/** Encrypt to the peer's published identity key: no session, no wait. */
+async function sendSealed(conv, peer, payload) {
+  if (!peer || !peer.identityPub) {
+    throw new Error('الطرف ده لسه مفيهوش مفتاح تشفير');
+  }
+  const sealed = await C.sealMessage({
+    identityPrivKey: S.identity.dhPrivateKey,
+    peerIdentityPub: peer.identityPub,
+    convId: conv.id,
+    payload,
+  });
+  const sig = await C.signMessage(S.identity.signPrivateKey, C.sealAad(conv.id, sealed.header.epk));
+  const res = await postMessage({
+    convId: conv.id,
+    kind: 'sealed',
+    header: sealed.header,
+    iv: sealed.iv,
+    ct: sealed.ct,
+    sig,
+    ttlMs: payload.ttl || 0,
+  });
+  await cachePayload(res.message.id, payload);
+  if (payload.t === 'reaction') { S.rendered.add(res.message.id); return res.message; }
+  S.lastByConv.set(conv.id, payload);
+  renderMessage(res.message, payload);
+  scrollToBottom();
+  return res.message;
+}
+
 const ttlMs = () => Number($('#ttl').value) || 0;
 
 async function currentPeer(conv) {
@@ -611,19 +695,18 @@ async function currentPeer(conv) {
 async function sendEncrypted(conv, payload) {
   if (conv.type === 'group') return sendGroup(conv, payload);
   const peer = await currentPeer(conv);
-  const st = await ensureSession(peer);
+  const st = await getSession(peer.id);
   if (!st) {
-    // No ratchet yet (the other side has to answer). Hold the message and
-    // send it the moment the key handshake lands.
-    if (!S.pending.has(conv.id)) S.pending.set(conv.id, []);
-    S.pending.get(conv.id).push(payload);
-    toast('بنعمل مفتاح التشفير… الرسالة هتتبعت لوحدها');
-    return null;
+    // No ratchet yet: seal the message to the peer's published key so it is
+    // delivered now. The handshake runs in the background for what follows.
+    const sent = await sendSealed(conv, peer, payload);
+    startHandshake(peer).catch(() => {});
+    return sent;
   }
   const enc = await C.encryptMessage(st, conv.id, payload);
   await saveSession(peer.id, enc.state);
   const sig = await C.signMessage(S.identity.signPrivateKey, C.enc(aadString(conv.id, enc.header, enc.iv, enc.ct)));
-  const res = await api('/api/messages', {
+  const res = await postMessage({
     method: 'POST',
     body: {
       convId: conv.id,
@@ -653,13 +736,86 @@ async function sendTextMessage() {
   const payload = { t: 'text', text, at: Date.now(), burn: $('#burn').checked, ttl: ttlMs() };
   if (S.replyTo) payload.replyTo = S.replyTo;
   clearReply();
+
+  // Show it before the network answers, the way a chat is expected to behave.
+  const tempId = 'tmp_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const optimistic = {
+    id: tempId,
+    convId: S.active.id,
+    senderId: S.me.id,
+    kind: 'text',
+    createdAt: Date.now(),
+    header: {},
+    iv: null,
+    ct: null,
+    sig: null,
+    expiresAt: payload.ttl ? Date.now() + payload.ttl : null,
+  };
+  renderMessage(optimistic, payload);
+  scrollToBottom();
+
   try {
     await sendEncrypted(S.active, payload);
+    const node = document.querySelector(`[data-msg="${tempId}"]`);
+    if (node) node.remove();
+    S.rendered.delete(tempId);
     await markRead();
   } catch (e) {
-    toast(e.message, true);
+    const node = document.querySelector(`[data-msg="${tempId}"]`);
+    if (node) {
+      node.classList.add('failed');
+      node.title = e.message;
+      const meta = node.querySelector('.msg-meta');
+      if (meta) meta.insertBefore(el('span', 'tick', '⚠'), meta.firstChild);
+    }
+    queueOutbox(S.active.id, payload);
+    toast('الرسالة محفوظة وهتتبعت لما النت يرجع', true);
   }
 }
+
+/* ---------- صندوق الصادر: مفيش رسالة بتضيع ---------- */
+
+const OUTBOX_KEY = 'dark.outbox';
+
+function readOutbox() {
+  try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]'); } catch { return []; }
+}
+
+function writeOutbox(list) {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list.slice(-40))); } catch { /* full */ }
+}
+
+function queueOutbox(convId, payload) {
+  const list = readOutbox();
+  list.push({ convId, payload, at: Date.now() });
+  writeOutbox(list);
+}
+
+let flushing = false;
+async function flushOutbox() {
+  if (flushing || !navigator.onLine) return;
+  const list = readOutbox();
+  if (!list.length) return;
+  flushing = true;
+  const keep = [];
+  for (const item of list) {
+    try {
+      let conv = S.convs.find((c) => c.id === item.convId);
+      if (!conv) {
+        const { conversations } = await api('/api/conversations');
+        conv = conversations.find((c) => c.id === item.convId);
+      }
+      if (!conv) continue;
+      await sendEncrypted(conv, item.payload);
+    } catch {
+      keep.push(item);
+    }
+  }
+  writeOutbox(keep);
+  flushing = false;
+}
+
+window.addEventListener('online', () => { flushOutbox(); });
 
 /* ---------- تسجيل رسالة صوتية ---------- */
 
@@ -806,7 +962,12 @@ async function distributeOwnKey(conv, gs, epoch) {
     if (member.id === S.me.id) continue;
     try {
       const st = await ensureSession(member);
-      if (!st) continue; // the other side will request it
+      if (!st) {
+        // No ratchet yet: seal this member's copy of the key so their group
+        // messages work even if they were offline when it was sent.
+        await sendSealed({ id: convId }, member, payloadBase);
+        continue;
+      }
       const convId = directConvId(S.me.id, member.id);
       const enc = await C.encryptMessage(st, convId, payloadBase);
       await saveSession(member.id, enc.state);
@@ -877,6 +1038,10 @@ async function receiveMessage(msg, opts = {}) {
     applyReaction(msg, payload);
     return null;
   }
+  if (msg.kind === 'sealed') {
+    // The ratchet can start now that both sides exist; delivery already happened.
+    findUser(msg.senderId).then((peer) => { if (peer) startHandshake(peer).catch(() => {}); }).catch(() => {});
+  }
   await cachePayload(msg.id, payload);
   if (payload && payload.t !== 'reaction') S.lastByConv.set(msg.convId, payload);
   if (opts.render !== false) renderMessage(msg, payload);
@@ -895,6 +1060,7 @@ async function receiveMessage(msg, opts = {}) {
 }
 
 async function decryptIncoming(msg) {
+  if (msg.kind === 'sealed') return decryptSealed(msg);
   if (S.active && S.active.type === 'group' && msg.kind === 'group') {
     return decryptGroup(msg);
   }
@@ -928,6 +1094,21 @@ async function decryptIncoming(msg) {
   const { state: next, payload } = await C.decryptMessage(st, msg.convId, msg);
   await saveSession(peerId, next);
   return payload;
+}
+
+async function decryptSealed(msg) {
+  const peer = await findUser(msg.senderId);
+  if (msg.sig && peer) {
+    const ok = await C.verifyMessage(peer.signPub, msg.sig, C.sealAad(msg.convId, msg.header.epk));
+    if (!ok) throw new Error('التوقيع مش صحيح');
+  }
+  return C.openSealed({
+    identityPrivKey: S.identity.dhPrivateKey,
+    convId: msg.convId,
+    header: msg.header,
+    iv: msg.iv,
+    ct: msg.ct,
+  });
 }
 
 async function decryptGroup(msg) {

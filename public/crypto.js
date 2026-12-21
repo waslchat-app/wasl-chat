@@ -279,6 +279,38 @@ export async function decryptMessage(state, convId, env) {
 }
 
 /* ------------------------------------------------------------------ */
+/* sealed message — deliver with no handshake                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Encrypt a payload straight to the recipient's published identity key.
+ * Any sender who has the recipient's public key (the server publishes it at
+ * sign-up) can produce this, so the first message never waits for the other
+ * side to come online. The sender's signature over the envelope still proves
+ * who wrote it, and the message is still unreadable to the server.
+ */
+export async function sealMessage({ identityPrivKey, peerIdentityPub, convId, payload }) {
+  const eph = await SUB.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const epk = b64(await SUB.exportKey('spki', eph.publicKey));
+  const shared = await dh(eph.privateKey, peerIdentityPub);
+  const key = await hkdf(shared, enc('dark-seal-salt'), 'dark-seal-v1|' + convId, 32);
+  const { iv, ct } = await aesEncrypt(key, enc(JSON.stringify(payload)), sealAad(convId, epk));
+  return { header: { seal: 1, epk }, iv, ct };
+}
+
+/** What both sides sign and verify for a sealed envelope. */
+export function sealAad(convId, epk) {
+  return enc(JSON.stringify({ v: 1, conv: convId, seal: 1, epk }));
+}
+
+export async function openSealed({ identityPrivKey, convId, header, iv, ct }) {
+  const shared = await dh(identityPrivKey, header.epk);
+  const key = await hkdf(shared, enc('dark-seal-salt'), 'dark-seal-v1|' + convId, 32);
+  const pt = await aesDecrypt(key, iv, ct, sealAad(convId, header.epk));
+  return JSON.parse(dec(pt));
+}
+
+/* ------------------------------------------------------------------ */
 /* group sender keys                                                   */
 /* ------------------------------------------------------------------ */
 

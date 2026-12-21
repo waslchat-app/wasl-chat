@@ -287,6 +287,44 @@ async function main() {
   const first = nour.decrypted.find((g) => g.payload && g.payload.text === secretText);
   check('رسالة من سعد لنور اتفكّت عند نور', !!first, JSON.stringify(nour.decrypted.map((d) => d.error)));
 
+  /* ---------- 1b. sealed message: delivery with no handshake ---------- */
+  const sealedText = 'رسالة مختومة توصل من غير أي مصافحة مفاتيح';
+  const rawConv = (await saad.api('/api/conversations/direct', { method: 'POST', body: { peerId: karim.me.id } })).conversation;
+  const sealedEnv = await C.sealMessage({
+    identityPrivKey: saad.identity.dhPrivateKey,
+    peerIdentityPub: karim.identity.dhPub,
+    convId: rawConv.id,
+    payload: { t: 'text', text: sealedText, at: Date.now() },
+  });
+  const sealSig = await C.signMessage(saad.identity.signPrivateKey, C.sealAad(rawConv.id, sealedEnv.header.epk));
+  const sealedRes = await saad.api('/api/messages', {
+    method: 'POST',
+    body: { convId: rawConv.id, kind: 'sealed', header: sealedEnv.header, iv: sealedEnv.iv, ct: sealedEnv.ct, sig: sealSig },
+  });
+  check('رسالة مختومة اتبعتت من غير أي مصافحة', !!sealedRes.message && sealedRes.message.kind === 'sealed');
+  const opened = await C.openSealed({
+    identityPrivKey: karim.identity.dhPrivateKey,
+    convId: rawConv.id,
+    header: sealedEnv.header,
+    iv: sealedEnv.iv,
+    ct: sealedEnv.ct,
+  });
+  check('الطرف التاني فكّها بمفتاحه من غير ما يكون فاتح التطبيق', opened && opened.text === sealedText);
+  const sealedSigOk = await C.verifyMessage(saad.identity.signPub, sealedRes.message.sig, C.sealAad(rawConv.id, sealedRes.message.header.epk));
+  check('توقيع الرسالة المختومة صحيح', sealedSigOk);
+  let strangerOpened = false;
+  try {
+    await C.openSealed({
+      identityPrivKey: nour.identity.dhPrivateKey,
+      convId: rawConv.id,
+      header: sealedEnv.header,
+      iv: sealedEnv.iv,
+      ct: sealedEnv.ct,
+    });
+    strangerOpened = true;
+  } catch { /* expected */ }
+  check('مستخدم تاني مش قادر يفتح الرسالة المختومة', !strangerOpened);
+
   /* ---------- 2. reply ---------- */
   const saadPub = (await nour.users()).find((u) => u.id === saad.me.id);
   await nour.sendDirect(saadPub, conv.id, { t: 'text', text: 'وعليكم السلام يا سعد، وصلتني واضحة.', at: Date.now() });
